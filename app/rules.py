@@ -124,8 +124,8 @@ def evaluate_case(case, template="cs"):
                     "期望要点 %d 项中命中 %d 项，缺：%s" % (len(terms), len(ok), "、".join(miss)),
                     "对照期望要点逐条检查，缺哪条补哪条")
 
-    # ---------- 多轮保持（仅多轮样本） ----------
-    ctx_score = None
+    # ---------- 多轮保持（仅多轮样本；单轮样本该维度为 null） ----------
+    ctx_score = 5.0 if ctx else None
     if ctx:
         ck = _shingles(ctx)
         if ck and _overlap(ck, ak) < 0.10 and len(ck) >= 3:

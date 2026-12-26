@@ -8,7 +8,7 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import db, judge, rules, sample_data
+from . import db, dialogues, judge, rules, sample_data
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(HERE, "web")
@@ -523,6 +523,21 @@ def seed_demo():
 
     did = db.write(_w)
     return {"dataset_id": did, "cases": len(cases), "versions": ["v1-baseline", "v2-candidate"]}
+
+
+# ----------------------------------------------------------------- 示例对话 / 贴文本判分
+@app.get("/api/demo/dialogues")
+def demo_dialogues():
+    return dialogues.dialogues_payload()
+
+
+@app.post("/api/judge/text")
+def judge_text(payload: dict = Body(...)):
+    text = (payload or {}).get("transcript") or ""
+    template = (payload or {}).get("template") or "cs"
+    if len(text) > 20000:
+        raise HTTPException(400, "文本过长，请控制在 2 万字符内")
+    return dialogues.judge_transcript(text, template)
 
 
 # ----------------------------------------------------------------- 静态站点

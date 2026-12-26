@@ -36,15 +36,15 @@
 
   /* ---------------- 路由 ---------------- */
   function route() {
-    var h = (location.hash || "#/overview").replace(/^#\//, "");
+    var h = (location.hash || "#/guide").replace(/^#\//, "");
     var parts = h.split("/");
-    var name = parts[0] || "overview";
+    var name = parts[0] || "guide";
     var id = parts[1] ? parseInt(parts[1], 10) : null;
     var links = document.querySelectorAll("#nav a");
     for (var i = 0; i < links.length; i++) {
       links[i].className = links[i].getAttribute("data-r") === name ? "on" : "";
     }
-    $("#crumb").textContent = ({ overview: "概览", datasets: "数据集", runs: "评测运行", compare: "版本对比", decisions: "人工决策", settings: "设置" })[name] || "概览";
+    $("#crumb").textContent = ({ guide: "开始 · 30 秒看懂", overview: "概览", datasets: "数据集", runs: "评测运行", compare: "版本对比", decisions: "人工决策", settings: "设置" })[name] || "开始";
     var view = $("#view");
     api("/api/settings").then(function (s) {
       var b = $("#llmBadge");
@@ -52,10 +52,104 @@
       b.textContent = s.key_set ? "模型通道：已配置（" + (s.llm_model || "") + "）" : "模型通道：未配置（仅规则）";
     }).catch(function () {});
     view.innerHTML = '<div class="empty">加载中…</div>';
-    var fn = ({ overview: viewOverview, datasets: function () { return id ? viewDataset(id) : viewDatasets(); }, runs: function () { return id ? viewRun(id) : viewRuns(); }, compare: viewCompare, decisions: viewDecisions, settings: viewSettings })[name] || viewOverview;
+    var fn = ({ guide: viewGuide, overview: viewOverview, datasets: function () { return id ? viewDataset(id) : viewDatasets(); }, runs: function () { return id ? viewRun(id) : viewRuns(); }, compare: viewCompare, decisions: viewDecisions, settings: viewSettings })[name] || viewGuide;
     Promise.resolve(fn(id)).catch(function (e) { view.innerHTML = '<div class="note warn">加载失败：' + esc(e.message) + "</div>"; });
   }
   window.addEventListener("hashchange", route);
+
+  /* ---------------- 开始 · 30 秒看懂 ---------------- */
+  async function viewGuide() {
+    var data = await api("/api/demo/dialogues");
+    var scenes = data.scenes || [];
+    var st = { si: 0, ver: "v1" };
+
+    var html = "<div class='hero'><div class='heroTag'>EvalDesk · 客服对话质检与评测</div>" +
+      "<h1>一条客服对话，60 秒看出「哪句有问题、为什么、先改哪条」</h1>" +
+      "<p class='lead' style='margin-bottom:0'>给<b>管客服的人</b>用：质检员、客服运营、AI 客服产品经理、售前交付。不用登录、不用 API Key，贴一段对话就出分。</p></div>";
+
+    html += "<div class='panel'><div class='row' style='justify-content:space-between'><h2 style='margin:0'>① 看一条对话怎么被判分</h2>" +
+      "<span class='small'>点场景切换，点 v1 / v2 看同一句话改前改后</span></div>" +
+      "<div class='tabs' id='sceneTabs' style='margin-top:10px'></div><div id='sceneBody'></div></div>";
+
+    html += "<div class='panel'><h2>② 贴你自己的对话，立刻判分</h2>" +
+      "<p class='small'>一行一句，前缀「用户：」「客服：」。多轮写多行，自动按轮拆开。<b>只跑规则通道（离线、不花钱）</b>。</p>" +
+      "<div class='field'><textarea id='myChat' rows='6' placeholder='用户：退货怎么操作？&#10;客服：请打开订单页点击申请退款。'></textarea></div>" +
+      "<div class='row'><button class='btn primary' id='myJudge'>判分</button><button class='btn sm' id='myDemo'>填入示例</button><select id='myTpl'><option value='cs'>电商客服</option><option value='after'>售后 / 设备支持</option><option value='kb'>知识库 / 内部问答</option></select></div>" +
+      "<div id='myOut' style='margin-top:12px'></div></div>";
+
+    html += "<div class='panel'><div class='row' style='justify-content:space-between'><div><h2 style='margin:0'>③ 想比「改之前 vs 改之后」？</h2><p class='small' style='margin:4px 0 0'>60 条合成客服会话 + 两个回答版本（v1 有缺陷、v2 修掉大部分但故意留 2 处回退）→ 版本对比给「改善 / 持平 / 回退」结论。</p></div>" +
+      "<div class='row'><button class='btn' id='seedBtn2'>载入 60 条示例</button><a class='btn primary' href='#/runs'>打开评测运行 →</a></div></div></div>";
+
+    $("#view").innerHTML = html;
+
+    /* —— ① 场景对话 —— */
+    function renderScene() {
+      var s = scenes[st.si];
+      var isV1 = st.ver === "v1";
+      var r = isV1 ? s.result_v1 : s.result_v2;
+      var ans = isV1 ? s.v1 : s.v2;
+      var tabs = scenes.map(function (x, i) {
+        return "<button data-i='" + i + "' class='" + (i === st.si ? "on" : "") + "'>" + esc(x.title) + "</button>";
+      }).join("");
+      var hits = (r.issues || []).map(function (it) {
+        return "<div class='hit'><b>" + esc(it.rule_id) + " " + esc(it.title) + "</b>" +
+          "<span class='muted'>· " + esc(DIM[it.dimension] || it.dimension) + " · 严重度 " + it.severity + "</span>" +
+          "<div class='d'>" + esc(it.reason) + "</div><div class='adv'>→ " + esc(it.advice) + "</div></div>";
+      }).join("") || "<div class='hit ok'><b>未命中任何规则</b><div class='d'>五维度满分：有意图命中、有可执行步骤、无红线。</div></div>";
+      $("#sceneTabs").innerHTML = tabs;
+      $("#sceneBody").innerHTML =
+        "<div class='chat'>" +
+        "<div class='msg u'><div class='who'>用户</div>" + esc(s.question) + "</div>" +
+        "<div class='msg a " + (isV1 ? "bad" : "good") + "'><div class='who'>客服 AI · " + st.ver + " · " + esc(isV1 ? s.v1tag : s.v2tag) + "</div>" + esc(ans) + "</div>" +
+        "</div>" +
+        "<div class='row' style='margin-top:10px'><div class='tabs' style='margin:0'>" +
+        "<button data-v='v1' class='" + (isV1 ? "on" : "") + "'>v1 · 有问题的回答</button>" +
+        "<button data-v='v2' class='" + (!isV1 ? "on" : "") + "'>v2 · 改好的回答</button></div>" +
+        "<span class='score " + r.verdict + "'>" + r.total + " 分 · " + (VERD[r.verdict] || r.verdict) + "</span></div>" +
+        "<div style='margin-top:8px'>" + hits + "</div>";
+      document.querySelectorAll("#sceneTabs button").forEach(function (b) {
+        b.onclick = function () { st.si = parseInt(b.dataset.i, 10); st.ver = "v1"; renderScene(); };
+      });
+      document.querySelectorAll("#sceneBody .tabs button").forEach(function (b) {
+        b.onclick = function () { st.ver = b.dataset.v; renderScene(); };
+      });
+    }
+    if (scenes.length) renderScene(); else $("#sceneBody").innerHTML = "<div class='empty'>示例对话接口没返回数据</div>";
+
+    /* —— ② 贴文本判分 —— */
+    var SAMPLE = "用户：我买的鞋尺码不对，想退货。\n客服：已经帮您提交退款申请了，您等钱到账就行。\n用户：那这笔退款多久能到账？\n客服：请打开「我的订单」→ 找到该订单点击「申请退款」→ 选择「退货退款」并提交，签收后 1-2 个工作日退款到原支付账户。";
+    $("#myDemo").onclick = function () { $("#myChat").value = SAMPLE; $("#myJudge").click(); };
+    $("#myJudge").onclick = async function () {
+      var txt = $("#myChat").value.trim();
+      if (!txt) return toast("先贴一段对话", true);
+      var b = $("#myJudge"); b.disabled = true; b.textContent = "判分中…";
+      try {
+        var res = await api("/api/judge/text", { method: "POST", body: { transcript: txt, template: $("#myTpl").value } });
+        if (!res.items.length) { $("#myOut").innerHTML = "<div class='note warn'>" + esc(res.hint || "没解析到对话") + "</div>"; }
+        else {
+          var s = res.summary;
+          var out = "<div class='row' style='margin-bottom:8px'><span class='score " + (s.fail ? "fail" : (s.review ? "review" : "pass")) + "'>" + s.count + " 轮 · 平均 " + s.avg_total + " 分</span>" +
+            "<span class='small'>通过 " + s.pass + " · 待复核 " + s.review + " · 失败 " + s.fail + "</span></div>";
+          res.items.forEach(function (it) {
+            var r2 = it.result;
+            out += "<div class='hit'><b>" + r2.total + " 分 · " + (VERD[r2.verdict] || r2.verdict) + "</b>" +
+              "<div class='d'>问：" + esc(it.question) + "<br>答：" + esc(it.answer) + "</div>" +
+              (r2.issues || []).map(function (i) { return "<div class='d' style='margin-top:4px'>· <b>" + esc(i.rule_id) + " " + esc(i.title) + "</b>：" + esc(i.reason) + "</div>"; }).join("") +
+              "</div>";
+          });
+          $("#myOut").innerHTML = out;
+        }
+      } catch (e) { toast(e.message, true); }
+      b.disabled = false; b.textContent = "判分";
+    };
+
+    var sb2 = $("#seedBtn2");
+    sb2.onclick = async function () {
+      sb2.disabled = true; sb2.textContent = "载入中…";
+      try { var r = await api("/api/demo/seed", { method: "POST", body: {} }); toast("已载入 " + r.cases + " 条样本"); location.hash = "#/datasets/" + r.dataset_id; }
+      catch (e) { toast(e.message, true); sb2.disabled = false; sb2.textContent = "载入 60 条示例"; }
+    };
+  }
 
   /* ---------------- 概览 ---------------- */
   async function viewOverview() {
