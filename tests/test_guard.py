@@ -174,6 +174,15 @@ class GuardTest(unittest.TestCase):
         self.assertIn("bench: viewBench", js)
         self.assertIn("connect: viewConnect", js)
 
+    def test_16_soften_no_duplicate_words(self):
+        draft = "放心，我们这边绝对是100%全额退款，保证今天一定到账，绝对没问题。"
+        r = client.post("/api/guard/draft", json={"question": "退款多久到账？", "draft": draft}).json()
+        self.assertTrue(r["rewrite"], "应给出确定性改写")
+        self.assertNotIn("预计今天预计", r["rewrite"])
+        self.assertNotIn("保证", r["rewrite"])
+        self.assertNotIn("绝对", r["rewrite"])
+        self.assertIn("预计今天到账", r["rewrite"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

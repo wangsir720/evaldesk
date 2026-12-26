@@ -46,7 +46,8 @@ def _mask_pii(text):
 def _soften(text):
     for a, b in _SOFTEN:
         text = text.replace(a, b)
-    return text
+    # 多个承诺词落在同一分句时会替换出重复的「预计/通常」，合并成一次
+    return re.sub(r"(预计|通常)([^，。；！？,.;!?\n]{0,8}?)(?:预计|通常)", r"\1\2", text)
 
 
 def _cap(text):
