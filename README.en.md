@@ -10,6 +10,8 @@
 
 Live demo: <https://wangsir720-evaldesk.ms.show/> ｜ Repo: <https://github.com/wangsir720/evaldesk>
 
+![Pre-send guardrail desk](docs/shots/guard-v03.png)
+
 ## What makes it different
 
 A post-hoc evaluation page gets pasted a conversation once and is forgotten. A **pre-send check** runs on every draft:

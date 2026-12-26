@@ -10,6 +10,8 @@
 
 线上体验（魔搭创空间）：<https://wangsir720-evaldesk.ms.show/> ｜ 开源仓库：<https://github.com/wangsir720/evaldesk>
 
+![发送前质检台](docs/shots/guard-v03.png)
+
 ---
 
 ## 0. 30 秒看懂（打开首页就是这一页）
