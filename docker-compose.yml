@@ -1,0 +1,18 @@
+services:
+  evaldesk:
+    build: .
+    container_name: evaldesk
+    ports:
+      - "8787:7860"
+    environment:
+      EVALDESK_DB: /data/evaldesk.db
+      # 模型通道可选（不填也能用，默认只走规则通道）：
+      # EVALDESK_API_KEY: sk-...
+      # EVALDESK_BASE_URL: https://api.deepseek.com/v1
+      # EVALDESK_MODEL: deepseek-chat
+    volumes:
+      - evaldesk-data:/data
+    restart: unless-stopped
+
+volumes:
+  evaldesk-data:

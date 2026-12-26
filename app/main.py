@@ -1,4 +1,4 @@
-"""EvalDesk · AI 客服 / 对话质检与评测平台（FastAPI + SQLite）"""
+"""EvalDesk · AI 客服回复发送前质检台（FastAPI + SQLite）"""
 import csv
 import io
 import os
@@ -8,12 +8,13 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import db, dialogues, judge, rules, sample_data
+from . import db, dialogues, guard, judge, rules, sample_data
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(HERE, "web")
+VERSION = "0.3.0"
 
-app = FastAPI(title="EvalDesk", version="0.1.0")
+app = FastAPI(title="EvalDesk", version=VERSION)
 db.init()
 
 
@@ -44,7 +45,7 @@ def _get_run(c, rid):
 # ----------------------------------------------------------------- 健康检查 / 概览
 @app.get("/api/health")
 def health():
-    return {"ok": True, "service": "evaldesk", "time": db.now()}
+    return {"ok": True, "service": "evaldesk", "version": VERSION, "time": db.now()}
 
 
 @app.get("/api/overview")
@@ -538,6 +539,149 @@ def judge_text(payload: dict = Body(...)):
     if len(text) > 20000:
         raise HTTPException(400, "文本过长，请控制在 2 万字符内")
     return dialogues.judge_transcript(text, template)
+
+
+# ----------------------------------------------------------------- 发送前质检（v0.3）
+def _guard_eval(payload, source="ui"):
+    payload = payload or {}
+    draft = (payload.get("draft") or "").strip()
+    question = (payload.get("question") or "").strip()
+    context = (payload.get("context") or "").strip()
+    text = (payload.get("text") or "").strip()
+    if not draft and text:
+        draft, q2, c2 = guard.from_transcript(text)
+        question = question or q2
+        context = context or c2
+    try:
+        return guard.evaluate_draft(
+            draft, question=question, context=context,
+            template=payload.get("template") or db.get_settings().get("rule_template") or "cs",
+            expected=payload.get("expected") or "", suggest=payload.get("suggest") or "",
+            use_model=bool(payload.get("use_model")), save=True, source=source,
+            session_id=payload.get("session_id") or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/guard/draft")
+def guard_draft(payload: dict = Body(...)):
+    return _guard_eval(payload, payload.get("source") or "ui")
+
+
+@app.post("/api/guard/accept")
+def guard_accept(payload: dict = Body(...)):
+    try:
+        gid = int(payload.get("id"))
+    except Exception:
+        raise HTTPException(400, "缺少 id")
+    try:
+        return guard.update_action(gid, (payload.get("action") or "").strip())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\""))
+
+
+@app.get("/api/guard/stream")
+def guard_stream(limit: int = 10):
+    return {"items": guard.list_guards(limit)}
+
+
+@app.post("/api/guard/to_case")
+def guard_to_case(payload: dict = Body(...)):
+    try:
+        gid = int(payload.get("id"))
+    except Exception:
+        raise HTTPException(400, "缺少 id")
+    try:
+        return guard.to_case(gid)
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\""))
+
+
+@app.post("/api/guard/clear")
+def guard_clear():
+    return guard.clear_guards()
+
+
+# ----------------------------------------------------------------- 回归台：示例一键对比
+@app.post("/api/bench/demo")
+def bench_demo():
+    with db.conn() as c:
+        row = c.execute("SELECT id FROM datasets WHERE source='sample' ORDER BY id DESC LIMIT 1").fetchone()
+    did = row["id"] if row else seed_demo()["dataset_id"]
+    d = dataset_detail(did)
+    v1 = [v["id"] for v in d["versions"] if v["label"] == "v1-baseline"]
+    v2 = [v["id"] for v in d["versions"] if v["label"] == "v2-candidate"]
+    if not v1 or not v2:
+        raise HTTPException(400, "示例数据集缺少 v1-baseline / v2-candidate 两个版本")
+    r1 = _run_eval(did, v1[0], "rule", "cs")
+    r2 = _run_eval(did, v2[0], "rule", "cs")
+    return {"dataset_id": did, "baseline_run": r1["run_id"], "candidate_run": r2["run_id"],
+            "compare": compare(r1["run_id"], r2["run_id"])}
+
+
+# ----------------------------------------------------------------- OpenAI 兼容检查模式
+def _text_of(m):
+    c = (m or {}).get("content")
+    if isinstance(c, list):
+        return "".join(p.get("text", "") for p in c if isinstance(p, dict)).strip()
+    return (c or "").strip()
+
+
+@app.get("/v1/models")
+def v1_models():
+    return {"object": "list", "data": [{"id": "evaldesk-guard", "object": "model", "owned_by": "evaldesk"}]}
+
+
+@app.post("/v1/chat/completions")
+def v1_chat_completions(payload: dict = Body(...)):
+    """OpenAI 兼容「检查模式」：最后一条 assistant 消息当草稿（或用 draft 字段），返回 guard 结论。"""
+    msgs = payload.get("messages") or []
+    draft = (payload.get("draft") or "").strip()
+    draft_idx = None
+    for i, m in enumerate(msgs):
+        if (m or {}).get("role") == "assistant":
+            draft_idx = i
+    if not draft and draft_idx is not None:
+        draft = _text_of(msgs[draft_idx])
+    hist = msgs[:draft_idx] if draft_idx is not None else msgs
+    question, ctx_parts = "", []
+    for m in hist:
+        role = (m or {}).get("role")
+        t = _text_of(m or {})
+        if not t:
+            continue
+        if role == "user":
+            question = t
+            ctx_parts.append("用户：" + t)
+        elif role == "assistant":
+            ctx_parts.append("客服：" + t)
+    parts = list(ctx_parts)
+    if parts and parts[-1].startswith("用户：") and question:
+        parts = parts[:-1]
+    context = "；".join(parts[-4:])
+    try:
+        r = guard.evaluate_draft(
+            draft, question=question, context=context,
+            template=payload.get("template") or "cs", expected="",
+            use_model=bool(payload.get("use_model")), save=True, source="openai",
+            session_id=str(payload.get("user") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    act = "pass" if r["verdict"] == "pass" else ("rewrite" if r["rewrite"] else "handoff")
+    content = r["rewrite"] if (r["verdict"] != "pass" and r["rewrite"]) else draft
+    return {
+        "id": "guard-%s" % r["id"], "object": "chat.completion", "created": int(time.time()),
+        "model": payload.get("model") or "evaldesk-guard",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": len(draft), "completion_tokens": len(content),
+                  "total_tokens": len(draft) + len(content)},
+        "evaldesk": {"id": r["id"], "verdict": r["verdict"], "label": r["label"], "score": r["score"],
+                     "hits": r["hits"], "rewrite": r["rewrite"], "engine": r["engine"],
+                     "latency_ms": r["latency_ms"], "action": act},
+    }
 
 
 # ----------------------------------------------------------------- 静态站点

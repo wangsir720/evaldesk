@@ -129,6 +129,29 @@ CREATE TABLE IF NOT EXISTS decisions(
   created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS guards(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT DEFAULT '',
+  template TEXT DEFAULT 'cs',
+  question TEXT,
+  context TEXT,
+  draft TEXT,
+  verdict TEXT,
+  score REAL,
+  hits TEXT,
+  rewrite TEXT,
+  rewrite_source TEXT DEFAULT '',
+  rewrite_score REAL,
+  rewrite_verdict TEXT,
+  rewrite_note TEXT DEFAULT '',
+  engine TEXT DEFAULT 'rule',
+  degraded INTEGER DEFAULT 0,
+  degrade_reason TEXT DEFAULT '',
+  latency_ms INTEGER DEFAULT 0,
+  action TEXT DEFAULT 'blocked',
+  source TEXT DEFAULT 'ui',
+  created_at TEXT
+);
 """
 
 DEFAULT_SETTINGS = {
