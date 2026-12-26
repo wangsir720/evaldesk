@@ -10,3 +10,15 @@
 5. 构建完成后访问「创空间地址」，首页点「载入示例数据」即可试。
 
 说明：不配 Key 时只有规则通道（离线可用）；创空间的磁盘可能是临时的，长期留存请挂持久卷或迁到自己的服务器。
+
+## 更新版本（常见坑：推了 GitHub 不等于更新了创空间）
+
+创空间运行的是它**自己的 git 仓库**（`https://www.modelscope.cn/studios/wangsir720/evaldesk.git`，分支 `master`），不是 GitHub 仓库。只推 GitHub 再点「重新部署」，构建的还是旧代码。
+
+1. 把新版本推到创空间仓库（本地 `main` → 远端 `master`）：
+   ```bash
+   git push https://www.modelscope.cn/studios/wangsir720/evaldesk.git HEAD:master
+   ```
+   （若历史不一致被拒：克隆创空间仓库，把新版本文件覆盖进去后 commit 再 push。）
+2. 到创空间页面点「重新部署」。
+3. 校验：`GET https://wangsir720-evaldesk.ms.show/api/health` 的 `version` 应为新版本号（如 `0.4.0`）。
