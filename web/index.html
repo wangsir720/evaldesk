@@ -3,39 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EvalDesk · AI 客服回复发送前质检台</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231f6feb'/%3E%3Ctext x='32' y='44' font-family='Georgia,serif' font-size='34' fill='%23fff' text-anchor='middle'%3EE%3C/text%3E%3C/svg%3E">
+<title>EvalDesk · 发送前质检 Copilot</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%232563EB'/%3E%3Ctext x='32' y='44' font-family='Georgia,serif' font-size='34' fill='%23fff' text-anchor='middle'%3EE%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="shell">
-  <aside class="side">
-    <div class="brand">
-      <div class="logo">E</div>
-      <div>
-        <b>EvalDesk</b>
-        <span>发送前质检 · 回归闭环</span>
-      </div>
-    </div>
-    <nav id="nav">
-      <a href="#/guard" data-r="guard">发送前质检台</a>
-      <a href="#/bench" data-r="bench">回归台</a>
-      <a href="#/connect" data-r="connect">接入</a>
-      <a href="#/settings" data-r="settings">设置</a>
-    </nav>
-    <div class="side-foot">
-      <div id="llmBadge" class="badge">模型通道：检查中</div>
-      <p>规则通道离线可跑、零 Key；每条回复发出前先过一遍。数据只存本地 SQLite。</p>
-    </div>
-  </aside>
-  <main class="main">
-    <header class="top">
-      <div id="crumb">概览</div>
-      <div class="top-right"><a href="https://github.com/wangsir720/evaldesk" target="_blank" rel="noopener" id="repoLink">开源仓库 ↗</a></div>
-    </header>
-    <section id="view" class="view"></section>
-  </main>
-</div>
+<header class="topnav">
+  <a class="tn-brand" href="#/chat" data-r="chat">
+    <span class="logo">E</span>
+    <b>EvalDesk</b>
+    <span class="tn-sub">发送前质检 Copilot</span>
+  </a>
+  <nav class="tn-links">
+    <a href="#/bench" data-r="bench">回归台</a>
+    <a href="#/connect" data-r="connect">接入</a>
+    <a href="#/settings" data-r="settings">设置</a>
+    <a href="https://github.com/wangsir720/evaldesk" target="_blank" rel="noopener" id="repoLink">GitHub ↗</a>
+  </nav>
+  <span id="llmBadge" class="tn-badge">模型通道：检查中</span>
+</header>
+<main class="stage">
+  <section id="view"></section>
+</main>
 <div id="toast" class="toast"></div>
 <script src="app.js"></script>
 </body>

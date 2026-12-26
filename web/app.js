@@ -35,26 +35,27 @@
   }
 
   /* ---------------- 路由 ---------------- */
-  var CRUMB = { guard: "发送前质检台", bench: "回归台", connect: "接入", settings: "设置", datasets: "数据集", runs: "评测运行", compare: "版本对比", decisions: "人工决策", overview: "概览" };
+  var CRUMB = { chat: "发送前质检 Copilot", bench: "回归台", connect: "接入", settings: "设置", datasets: "数据集", runs: "评测运行", compare: "版本对比", decisions: "人工决策", overview: "概览" };
   function route() {
-    var h = (location.hash || "#/guard").replace(/^#\//, "");
+    var h = (location.hash || "#/chat").replace(/^#\//, "");
     var parts = h.split("/");
-    var name = parts[0] || "guard";
-    if (name === "guide") { location.replace("#/guard"); return; }
+    var name = parts[0] || "chat";
+    if (name === "guard" || name === "guide" || name === "overview") { location.replace("#/chat"); return; }
     var id = parts[1] ? parseInt(parts[1], 10) : null;
-    var links = document.querySelectorAll("#nav a");
+    var links = document.querySelectorAll(".tn-links a");
     for (var i = 0; i < links.length; i++) {
       links[i].className = links[i].getAttribute("data-r") === name ? "on" : "";
     }
-    $("#crumb").textContent = CRUMB[name] || "发送前质检台";
+    document.title = "EvalDesk · " + (CRUMB[name] || "发送前质检 Copilot");
     var view = $("#view");
     api("/api/settings").then(function (s) {
       var b = $("#llmBadge");
-      b.className = "badge " + (s.key_set ? "ok" : "warn");
+      if (!b) return;
+      b.className = "tn-badge " + (s.key_set ? "ok" : "warn");
       b.textContent = s.key_set ? "模型通道：已配置（" + (s.llm_model || "") + "）" : "模型通道：未配置（仅规则）";
     }).catch(function () {});
     view.innerHTML = '<div class="empty">加载中…</div>';
-    var fn = ({ guard: viewGuard, bench: viewBench, connect: viewConnect, overview: viewOverview, datasets: function () { return id ? viewDataset(id) : viewDatasets(); }, runs: function () { return id ? viewRun(id) : viewRuns(); }, compare: viewCompare, decisions: viewDecisions, settings: viewSettings })[name] || viewGuard;
+    var fn = ({ chat: viewChat, bench: viewBench, connect: viewConnect, overview: viewOverview, datasets: function () { return id ? viewDataset(id) : viewDatasets(); }, runs: function () { return id ? viewRun(id) : viewRuns(); }, compare: viewCompare, decisions: viewDecisions, settings: viewSettings })[name] || viewChat;
     Promise.resolve(fn(id)).catch(function (e) { view.innerHTML = '<div class="note warn">加载失败：' + esc(e.message) + "</div>"; });
   }
   window.addEventListener("hashchange", route);
@@ -85,145 +86,361 @@
     });
   }
 
-  async function viewGuard() {
-    var data = await api("/api/demo/dialogues");
-    var scenes = data.scenes || [];
-    var st = { si: 0 };
+  /* ---------------- 对话式质检台（默认首页 #/chat） ---------------- */
+  var CH = { chatId: null, mode: "auto", scenes: null, busy: false };
+  var INTENT_CN = { first: "结果包", explain: "解释扣分", restyle: "改写", alt: "备选方案", augment: "补充信息", next: "处理建议", help: "能力说明", fallback: "未识别", feedback: "反馈" };
+  var MODE_PH = {
+    auto: "贴一句客户原话，或一条要发的客服草稿 —— 例如：我的衣服买错了",
+    question: "贴一句客户原话，例如：退款多久到账？",
+    draft: "贴一条要发的客服草稿，例如：我这边帮您提交退款申请，今天一定到账",
+    transcript: "贴整段对话：\n用户：我想退货\n客服：已经帮您提交退款申请了，钱今天一定到账。"
+  };
 
-    var html = "<div class='row between' style='align-items:flex-start'><div><h1>发送前质检台</h1>" +
-      "<p class='lead' style='margin-bottom:0'>客服 / AI 的一条回复，<b>发出前</b>先过一遍：能不能发、哪句有问题、怎么改、要不要转人工。" +
-      "<span class='small'>规则通道离线可跑、零 Key；被拦记录自动进下方流水，可一键回流成回归样本。</span></p></div>" +
-      "<span class='pill gray'>合成示例 · 自建口径</span></div>";
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-    html += "<div class='guard-grid'>" +
-      "<section class='panel'>" +
-      "<div class='row between'><h2 style='margin:0'>客服工位</h2><span class='small'>预置场景，点一下切换</span></div>" +
-      "<div class='tabs' id='gTabs' style='margin-top:8px'></div>" +
-      "<div class='field'><label>用户问题（可留空；整段粘贴对话时自动拆）</label><input id='gQ' placeholder='例如：订单 4871 什么时候能退款？'></div>" +
-      "<div class='field'><label>本轮草稿（发出前送检）</label><textarea id='gDraft' rows='4' placeholder='客服/ AI 准备发出的这句话…&#10;也可以整段粘贴：&#10;用户：…&#10;客服：…'></textarea></div>" +
-      "<div class='row'><button class='btn primary' id='gCheck'>发送前检查</button>" +
-      "<label class='chk'><input type='checkbox' id='gModel'> 模型通道（可选，未配置 Key 自动降级）</label>" +
-      "<button class='btn sm' id='gClear'>清空重写</button></div>" +
-      "<div class='hint' style='margin-top:6px'>判分口径：规则通道确定性打分（0-100）；模型通道只在规则不放行时加严，异常按 fail-open 降级。</div>" +
+  function ghitHtml(h) {
+    return "<div class='ghit s" + h.severity + "'><div class='t'><b>" + esc(h.rule_id) + " " + esc(h.title) + "</b>" +
+      "<span class='pill gray'>严重度 " + h.severity + "</span></div>" +
+      (h.span ? "<div class='span'>命中原文：「" + esc(h.span) + "」</div>" : "") +
+      "<div class='d'>为什么：" + esc(h.why || "") + "</div><div class='adv'>改法：" + esc(h.fix || "") + "</div></div>";
+  }
+
+  function kiHtml(k) {
+    var cls = "todo", right = "<span class='pill gray'>待检</span>", ev = "";
+    if (k.hit && !k.severity) {
+      cls = "ok"; right = "<span class='pill pass'>未命中</span>";
+      ev = k.evidence ? "<div class='ki-s'>" + esc(k.evidence) + "</div>" : "";
+    } else if (k.hit) {
+      cls = "h" + k.severity;
+      right = "<span class='pill " + (k.severity >= 3 ? "fail" : (k.severity === 2 ? "review" : "gray")) + "'>" +
+        esc(k.dim_cn || "") + " · 严重度 " + k.severity + "</span>";
+      ev = k.evidence ? "<div class='ki-e'>命中原文：「" + esc(k.evidence) + "」</div>" : "";
+    } else if (k.evidence) {
+      ev = "<div class='ki-s'>" + esc(k.evidence) + "</div>";
+    }
+    return "<div class='ki " + cls + "'><div class='ki-t'><b>" + esc(k.text) + "</b>" + right + "</div>" + ev +
+      (k.advice ? "<div class='ki-a'>改法：" + esc(k.advice) + "</div>" : "") + "</div>";
+  }
+
+  function packHtml(b) {
+    var kis = b.key_info || [], qa = b.qa || [], tags = b.tags || [], sol = b.solution || {};
+    var h = "<div class='card pack'><div class='pk-head'><div class='pk-title'>" + esc(b.title) +
+      " <span class='pill blue'>" + esc(b.scenario_label) + "</span></div><div class='pk-kw'>" +
+      (b.keywords || []).map(function (k) { return "<span class='kw'>#" + esc(k) + "</span>"; }).join("") + "</div></div>";
+    h += "<div class='ptabs'><button class='on' data-p='0'>关键信息 " + kis.length + "</button>" +
+      "<button data-p='1'>问题解决方案</button><button data-p='2'>Q&amp;A " + qa.length + "</button>" +
+      "<button data-p='3'>标签 " + tags.length + "</button></div>";
+    h += "<div class='ppane' data-pane='0'>" + (kis.length ? kis.map(kiHtml).join("") : "<div class='empty'>—</div>") + "</div>";
+    h += "<div class='ppane' data-pane='1' hidden><ol class='steps'>" +
+      (sol.steps || []).map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol>" +
+      (sol.boundary ? "<div class='boundary'>边界：" + esc(sol.boundary) + "</div>" : "") + "</div>";
+    h += "<div class='ppane' data-pane='2' hidden>" + (qa.length ? qa.map(function (x) {
+      return "<div class='qaitem'><div class='qq'>" + esc(x.q) + "</div><div class='qa2'>" + esc(x.a) + "</div></div>";
+    }).join("") : "<div class='empty'>—</div>") + "</div>";
+    h += "<div class='ppane' data-pane='3' hidden><div class='tagwrap'>" +
+      tags.map(function (t) { return "<span class='pill blue'>" + esc(t) + "</span>"; }).join("") + "</div></div></div>";
+    return h;
+  }
+
+  function blockHtml(b) {
+    switch (b.type) {
+      case "verdict":
+        var vc = b.verdict || "review";
+        return "<div class='vbar'><span class='vscore " + vc + "'>" + b.score + "</span>" +
+          "<span class='pill " + vc + "'>" + esc(b.label || VERD[b.verdict] || b.verdict) + "</span>" +
+          "<span class='small'>" + (b.n_hits ? "命中 " + b.n_hits + " 条规则" : "未命中规则") + "</span>" +
+          "<span class='small vmeta'>" + (b.engine === "rule+model" ? "规则 + 模型" : "规则通道") + " · " + b.latency_ms + " ms" + (b.degraded ? " · 已降级" : "") + "</span></div>" +
+          (b.degraded ? "<div class='note warn' style='margin:8px 0'>" + esc(b.degrade_reason || "模型通道已降级") + "</div>" : "");
+      case "pack":
+        return packHtml(b);
+      case "judge":
+        var out = (b.hits && b.hits.length)
+          ? "<div class='small' style='margin-bottom:6px'>命中 " + b.hits.length + " 条</div>" + b.hits.map(ghitHtml).join("")
+          : "<div class='ghit ok'><div class='t'><b>未命中任何红线</b></div><div class='d'>五维度满足可放行条件。</div></div>";
+        if (b.rewrite) {
+          out += "<div class='rewrite'><div class='small'>改写建议" + (b.rewrite_source_label ? "（" + esc(b.rewrite_source_label) + "）" : "") +
+            (b.rewrite_score != null ? " · 复评 " + b.rewrite_score + " 分 / " + esc(b.rewrite_verdict_label || VERD[b.rewrite_verdict] || "") : "") +
+            "</div><div class='rwtext'>" + esc(b.rewrite) + "</div></div>";
+        } else if (b.rewrite_note) {
+          out += "<div class='note' style='margin:8px 0'>" + esc(b.rewrite_note) + "</div>";
+        }
+        return out;
+      case "actions":
+        var h2 = "<div class='row' style='margin-top:10px'>";
+        if (b.verdict === "pass") {
+          h2 += "<button class='btn primary sm' data-act='sent' data-gid='" + b.gid + "'>放行并发送</button>";
+        } else if (b.has_rewrite) {
+          h2 += "<button class='btn primary sm' data-act='adopted' data-gid='" + b.gid + "'>采用改写并发送</button>" +
+            "<button class='btn sm' data-act='handoff' data-gid='" + b.gid + "'>转人工</button>";
+        } else {
+          h2 += "<button class='btn sm' data-act='handoff' data-gid='" + b.gid + "'>转人工</button>";
+        }
+        h2 += "<button class='btn sm' data-act='false_positive' data-gid='" + b.gid + "'>误报</button>" +
+          "<button class='btn sm' data-loop='" + b.gid + "'>加入回归集</button></div>";
+        return h2;
+      case "hits":
+        return "<div class='small' style='margin-bottom:6px'>" + esc(b.title || "") + "</div>" + (b.items || []).map(ghitHtml).join("") +
+          (b.footer ? "<div class='small' style='margin-top:6px'>" + esc(b.footer) + "</div>" : "");
+      case "rewrite":
+        return "<div class='rewrite'><div class='small'>" + esc(b.style_label || "改写版") + " · 复评 " + b.score + " 分 / " + esc(b.label || "") + "</div>" +
+          "<div class='rwtext'>" + esc(b.text) + "</div></div>";
+      case "alts":
+        return "<div class='card' style='border:1px solid var(--line);border-radius:10px;padding:12px 14px'><div class='pk-title' style='margin-bottom:8px'>" +
+          esc(b.title || "备选方案") + "</div>" + (b.items || []).map(function (x, i) {
+            return "<div class='qaitem'><div class='qq'>" + (i + 1) + ". " + esc(x.label) + "</div><ol class='steps'>" +
+              (x.steps || []).map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol></div>";
+          }).join("") + (b.boundary ? "<div class='boundary'>边界：" + esc(b.boundary) + "</div>" : "") + "</div>";
+      case "trace":
+        return "<div class='trace'>" + (b.steps || []).map(function (s) { return esc(s.name) + " " + s.ms + " ms"; }).join(" · ") + "</div>";
+      default:
+        return "<div class='btext' style='white-space:pre-wrap'>" + esc(b.text || "") + "</div>";
+    }
+  }
+
+  function renderBlocks(blocks) {
+    return (blocks || []).map(function (b) { return "<div class='blk'>" + blockHtml(b) + "</div>"; }).join("");
+  }
+
+  function appendAssistant(a) {
+    var th = $("#thread"); if (!th) return;
+    var html = "<div class='msg a' data-intent='" + esc(a.intent || "") + "'><div class='who'>EvalDesk · " +
+      esc(INTENT_CN[a.intent] || "结果") + "</div>" + renderBlocks(a.blocks) +
+      ((a.suggestions && a.suggestions.length) ? "<div class='sugg'>" + a.suggestions.map(function (s) {
+        return "<button class='chip s' data-sugg='" + esc(s) + "'>" + esc(s) + "</button>";
+      }).join("") + "</div>" : "") + "</div>";
+    th.insertAdjacentHTML("beforeend", html);
+  }
+
+  function heroCompact() {
+    var h = $("#hero"), w = $("#chatWrap");
+    if (h) h.classList.add("compact");
+    if (w) w.classList.add("has-msgs");
+  }
+
+  function scrollEnd() {
+    try {
+      var th = $("#thread");
+      if (th && th.lastElementChild) th.lastElementChild.scrollIntoView({ behavior: "smooth", block: "end" });
+    } catch (e) { }
+  }
+
+  function chatShell() {
+    return "<div class='chatwrap' id='chatWrap'>" +
+      "<section class='hero' id='hero'>" +
+      "<div class='hero-tag'>EvalDesk · 发送前质检 Copilot</div>" +
+      "<h1 class='hero-title'>贴一句客户原话，或一条要发的草稿</h1>" +
+      "<p class='hero-sub'>能不能发、哪句有问题、怎么改、处理方案是什么 —— 一屏给完整结果包。默认走本地规则通道，零 Key、可复跑。</p>" +
       "</section>" +
-      "<section class='panel' id='gResult'><div class='empty'>点左侧「发送前检查」出结论</div></section>" +
+      "<div class='thread' id='thread'></div>" +
+      "<section class='composer' id='composer'>" +
+      "<div class='modes' id='cModes'>" +
+      "<button data-m='auto'>自动识别</button><button data-m='question'>客户原话</button>" +
+      "<button data-m='draft'>客服草稿</button><button data-m='transcript'>整段会话</button>" +
+      "<label class='chk'><input type='checkbox' id='cModel'> 模型通道</label>" +
+      "<button class='newbtn' id='cHist'>历史</button>" +
+      "<button class='newbtn' id='cExport' disabled>导出给主管</button>" +
+      "<button class='newbtn' id='cNew'>新对话</button></div>" +
+      "<div class='box'><textarea id='cInput' rows='2'></textarea>" +
+      "<div class='box-foot'><div class='chips' id='cChips'></div><button class='send' id='cSend'>分析</button></div></div>" +
+      "<div class='cfoot-hint'>回车发送 · Shift+Enter 换行 ｜ 首轮给判定与结果包，之后可追问「为什么扣分」「再温和一点」「还有别的方案吗」「怎么处理」。点「导出给主管」把整段对话压成一页 Markdown。</div>" +
+      "</section>" +
+      "<div class='drawer-mask' id='dMask' hidden></div>" +
+      "<aside class='drawer' id='drawer' hidden><div class='dhead'><b>最近会话</b><button class='dclose' id='dClose' aria-label='关闭'>×</button></div>" +
+      "<div class='dlist' id='dList'><div class='empty'>加载中…</div></div></aside>" +
       "</div>";
+  }
 
-    html += "<div class='panel'><div class='row between'><h2 style='margin:0'>最近拦截流水</h2><span class='small' id='gStreamNote'></span></div>" +
-      "<div id='gStream'><div class='empty'>加载中…</div></div></div>";
+  function renderScenes() {
+    var box = $("#cChips"); if (!box) return;
+    box.innerHTML = (CH.scenes || []).map(function (s) {
+      return "<button class='chip' data-sc='" + esc(s.sample) + "' title='" + esc(s.title) + "'>" + esc(s.label) + "</button>";
+    }).join("");
+  }
 
-    $("#view").innerHTML = html;
+  function setChatMode(m) {
+    CH.mode = m;
+    var box = $("#cModes"); if (!box) return;
+    box.querySelectorAll("button[data-m]").forEach(function (b) { b.className = (b.dataset.m === m ? "on" : ""); });
+    var inp = $("#cInput"); if (inp) inp.placeholder = MODE_PH[m] || MODE_PH.auto;
+  }
 
-    function renderTabs() {
-      var box = $("#gTabs");
-      if (!box) return;
-      box.innerHTML = scenes.map(function (s, i) {
-        return "<button data-i='" + i + "' class='" + (i === st.si ? "on" : "") + "'>" + esc(s.title) + "</button>";
+  async function onThreadClick(e) {
+    var t = e.target.closest("button"); if (!t) return;
+    if (t.dataset.sugg) { chatSend(t.dataset.sugg); return; }
+    if (t.dataset.p != null) {
+      var card = t.closest(".card"); if (!card) return;
+      card.querySelectorAll(".ptabs button").forEach(function (x) { x.className = (x === t ? "on" : ""); });
+      card.querySelectorAll(".ppane").forEach(function (p) { p.hidden = (p.dataset.pane !== t.dataset.p); });
+      return;
+    }
+    if (t.dataset.loop) {
+      t.disabled = true;
+      try {
+        var r = await api("/api/guard/to_case", { method: "POST", body: { id: parseInt(t.dataset.loop, 10) } });
+        toast("已加入回归集 " + r.ext_id + "（" + r.dataset_name + "）");
+        t.textContent = "已加入回归集";
+      } catch (err) { toast(err.message, true); t.disabled = false; }
+      return;
+    }
+    if (t.dataset.act) {
+      t.disabled = true;
+      try {
+        var res = await api("/api/guard/accept", { method: "POST", body: { id: parseInt(t.dataset.gid, 10), action: t.dataset.act } });
+        toast("已记：" + res.action_cn);
+      } catch (err) { toast(err.message, true); t.disabled = false; }
+    }
+  }
+
+  var MODE_CN = { auto: "自动", question: "客户原话", draft: "客服草稿", transcript: "整段会话" };
+
+  function syncExportBtn() {
+    var b = $("#cExport");
+    if (b) b.disabled = !CH.chatId;
+  }
+
+  function closeDrawer() {
+    var m = $("#dMask"), d = $("#drawer");
+    if (!m || !d) return;
+    m.classList.remove("on"); d.classList.remove("on");
+    setTimeout(function () { m.hidden = true; d.hidden = true; }, 180);
+  }
+
+  function openChat(id) {
+    CH.mode = "auto";
+    if (location.hash === "#/chat/" + id) viewChat(id);
+    else location.hash = "#/chat/" + id;
+  }
+
+  async function openDrawer() {
+    var m = $("#dMask"), d = $("#drawer");
+    if (!m || !d) return;
+    m.hidden = false; d.hidden = false;
+    requestAnimationFrame(function () { m.classList.add("on"); d.classList.add("on"); });
+    var box = $("#dList");
+    box.innerHTML = "<div class='empty'>加载中…</div>";
+    try {
+      var res = await api("/api/chats?limit=30");
+      var items = res.items || [];
+      if (!items.length) { box.innerHTML = "<div class='empty'>还没有会话，发第一句就会出现在这里</div>"; return; }
+      box.innerHTML = items.map(function (x) {
+        var on = x.id === CH.chatId ? " on" : "";
+        return "<button class='ditem" + on + "' data-cid='" + x.id + "'>" +
+          "<b>" + esc(x.title || ("会话 #" + x.id)) + "</b>" +
+          "<span>" + esc((x.updated_at || "").slice(5, 16)) + " · " + esc(MODE_CN[x.mode] || x.mode || "自动") +
+          " · #" + x.id + "</span></button>";
       }).join("");
-      box.querySelectorAll("button").forEach(function (b) {
-        b.onclick = function () { useScene(parseInt(b.dataset.i, 10)); };
+      box.querySelectorAll("[data-cid]").forEach(function (b) {
+        b.onclick = function () { closeDrawer(); openChat(parseInt(b.dataset.cid, 10)); };
       });
+    } catch (e) { box.innerHTML = "<div class='empty'>" + esc(e.message) + "</div>"; }
+  }
+
+  function exportChat() {
+    if (!CH.chatId) { toast("先发一句，再导出", true); return; }
+    var a = document.createElement("a");
+    a.href = "/api/chat/" + CH.chatId + "/export?fmt=md";
+    a.download = "evaldesk-chat-" + CH.chatId + ".md";
+    document.body.appendChild(a); a.click(); a.remove();
+    toast("已导出 Markdown（一页质检记录，可发给主管）");
+  }
+
+  function bindChat() {
+    var inp = $("#cInput");
+    $("#cModes").querySelectorAll("button[data-m]").forEach(function (b) {
+      b.onclick = function () { setChatMode(b.dataset.m); inp.focus(); };
+    });
+    $("#cNew").onclick = function () {
+      CH.chatId = null;
+      if (location.hash && location.hash !== "#/chat") location.hash = "#/chat";
+      else viewChat(null);
+    };
+    $("#cHist").onclick = function () { openDrawer(); };
+    $("#cExport").onclick = function () { exportChat(); };
+    $("#dClose").onclick = function () { closeDrawer(); };
+    $("#dMask").onclick = function () { closeDrawer(); };
+    inp.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); chatSend(); }
+    });
+    inp.addEventListener("input", function () {
+      inp.style.height = "auto";
+      inp.style.height = Math.min(168, Math.max(44, inp.scrollHeight)) + "px";
+    });
+    $("#cSend").onclick = function () { chatSend(); };
+    $("#cChips").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-sc]"); if (!b) return;
+      chatSend(b.dataset.sc, "question");
+    });
+    $("#thread").addEventListener("click", onThreadClick);
+  }
+
+  async function chatSend(textOverride, modeOverride) {
+    var inp = $("#cInput");
+    var text = (textOverride != null ? textOverride : (inp ? inp.value : "")).trim();
+    if (!text) { toast("先写一句要分析的内容", true); return; }
+    if (CH.busy) return;
+    CH.busy = true;
+    var send = $("#cSend"); if (send) send.disabled = true;
+    var th = $("#thread");
+    th.insertAdjacentHTML("beforeend", "<div class='msg u'><div class='utext'>" + esc(text) + "</div></div>");
+    var tid = "think-" + Date.now();
+    th.insertAdjacentHTML("beforeend", "<div class='msg a thinking' id='" + tid + "'><div class='who'>EvalDesk 正在看…</div><div class='tthink'>识别场景 → 规则判定 → 生成结果包</div></div>");
+    heroCompact();
+    scrollEnd();
+    var body = { chat_id: CH.chatId, text: text, mode: modeOverride || CH.mode, use_model: !!($("#cModel") && $("#cModel").checked) };
+    var t0 = Date.now();
+    try {
+      var r = await api("/api/chat/turn", { method: "POST", body: body });
+      var wait = 260 - (Date.now() - t0);
+      if (wait > 0) await sleep(wait);
+      var tk = $("#" + tid); if (tk) tk.remove();
+      CH.chatId = r.chat_id;
+      if (location.hash !== "#/chat/" + r.chat_id) history.replaceState(null, "", "#/chat/" + r.chat_id);
+      appendAssistant(r.assistant);
+      syncExportBtn();
+    } catch (e) {
+      var tk2 = $("#" + tid); if (tk2) tk2.remove();
+      th.insertAdjacentHTML("beforeend", "<div class='msg a bad'><div class='btext'>" + esc(e.message) + "</div></div>");
     }
+    CH.busy = false;
+    if (send) send.disabled = false;
+    if (inp && textOverride == null) { inp.value = ""; inp.style.height = "44px"; inp.focus(); }
+    scrollEnd();
+  }
 
-    function useScene(i) {
-      st.si = i;
-      var s = scenes[i];
-      $("#gQ").value = s.question || "";
-      $("#gDraft").value = s.v1 || "";
-      renderTabs();
-      runCheck(s.v1 || "");
-    }
-
-    function renderResult(r) {
-      var cls = r.verdict;
-      var out = "<div class='gscore'><span class='big " + cls + "'>" + r.score + "</span>" +
-        "<span class='pill " + cls + "'>" + esc(r.label) + "</span>" +
-        "<span class='small' style='margin-left:auto'>" + r.latency_ms + " ms · " +
-        (r.engine === "rule+model" ? "规则 + 模型" : "规则通道") + (r.degraded ? " · 已降级" : "") + "</span></div>";
-      if (r.degraded) out += "<div class='note warn' style='margin:8px 0'>" + esc(r.degrade_reason || "模型通道已降级") + "</div>";
-      if (r.model) out += "<div class='note' style='margin:8px 0'>模型通道 " + r.model.total + " 分 · " + (VERD[r.model.verdict] || r.model.verdict) + (r.model.diverged ? "（双通道分歧 ≥ 20 分）" : "") + "：" + esc(r.model.reason || "") + "</div>";
-
-      if (!r.hits.length) {
-        out += "<div class='ghit ok'><div class='t'><b>未命中任何红线</b></div><div class='d'>五维度满足可放行条件。</div></div>";
-      } else {
-        out += "<div class='small' style='margin:12px 0 6px'>命中 " + r.hits.length + " 条</div>";
-        out += r.hits.map(function (h) {
-          return "<div class='ghit s" + h.severity + "'><div class='t'><b>" + esc(h.rule_id) + " " + esc(h.title) + "</b>" +
-            "<span class='pill gray'>严重度 " + h.severity + "</span></div>" +
-            (h.span ? "<div class='span'>命中原文：「" + esc(h.span) + "」</div>" : "") +
-            "<div class='d'>为什么：" + esc(h.why) + "</div><div class='adv'>改法：" + esc(h.fix) + "</div></div>";
-        }).join("");
+  async function loadChat(cid) {
+    var d = await api("/api/chat/" + cid);
+    var th = $("#thread");
+    th.innerHTML = "";
+    (d.messages || []).forEach(function (m) {
+      if (m.role === "user") {
+        th.insertAdjacentHTML("beforeend", "<div class='msg u'><div class='utext'>" + esc(m.text) + "</div></div>");
+      } else if (m.payload && m.payload.blocks) {
+        appendAssistant({ intent: m.kind, blocks: m.payload.blocks, suggestions: m.payload.suggestions });
       }
+    });
+    if ((d.messages || []).length) heroCompact();
+    CH.chatId = cid;
+    syncExportBtn();
+    scrollEnd();
+  }
 
-      if (r.rewrite) {
-        out += "<div class='rewrite'><div class='small'>改写建议" +
-          (r.rewrite_source_label ? "（" + esc(r.rewrite_source_label) + "）" : "") +
-          (r.rewrite_score != null ? " · 复评 " + r.rewrite_score + " 分 / " + (VERD[r.rewrite_verdict] || r.rewrite_verdict) : "") + "</div>" +
-          "<div class='rwtext'>" + esc(r.rewrite) + "</div></div>";
-      } else if (r.rewrite_note) {
-        out += "<div class='note' style='margin:8px 0'>" + esc(r.rewrite_note) + "</div>";
-      }
-
-      out += "<div class='row' style='margin-top:10px'>";
-      if (r.verdict === "pass") {
-        out += "<button class='btn primary' data-act='sent'>放行并发送</button>";
-      } else if (r.rewrite) {
-        out += "<button class='btn primary' data-act='adopted'>采用改写并发送</button><button class='btn' data-act='handoff'>转人工</button>";
-      } else {
-        out += "<button class='btn' data-act='handoff'>转人工</button>";
-      }
-      out += "<button class='btn sm' data-act='false_positive'>误报</button></div>";
-      $("#gResult").innerHTML = out;
-
-      $("#gResult").querySelectorAll("[data-act]").forEach(function (b) {
-        b.onclick = async function () {
-          if (b.dataset.act === "adopted") { $("#gDraft").value = r.rewrite; }
-          try {
-            var res = await api("/api/guard/accept", { method: "POST", body: { id: r.id, action: b.dataset.act } });
-            toast("已记：" + res.action_cn);
-            refreshStream();
-          } catch (e) { toast(e.message, true); }
-        };
-      });
+  async function viewChat(cid) {
+    CH.chatId = cid || null;
+    CH.busy = false;
+    if (!CH.scenes) {
+      try { CH.scenes = (await api("/api/chat/scenarios")).items || []; } catch (e) { CH.scenes = []; }
     }
-
-    async function runCheck(draftOverride) {
-      var draft = (draftOverride != null ? draftOverride : $("#gDraft").value).trim();
-      if (!draft) { toast("先写一条草稿，或点上面的场景", true); return; }
-      var sc = scenes[st.si] || {};
-      var body = { template: sc.template || "cs", use_model: $("#gModel").checked, source: "ui" };
-      if (/用户[：:]/.test(draft) && /客服[：:]/.test(draft)) {
-        body.text = draft;
-      } else {
-        body.draft = draft;
-        body.question = ($("#gQ").value || "").trim();
-        if (sc.v1 === draft && sc.v2) body.suggest = sc.v2;
-      }
-      var btn = $("#gCheck"); btn.disabled = true; btn.textContent = "检查中…";
-      try {
-        var r = await api("/api/guard/draft", { method: "POST", body: body });
-        renderResult(r);
-        refreshStream();
-      } catch (e) { toast(e.message, true); }
-      btn.disabled = false; btn.textContent = "发送前检查";
+    $("#view").innerHTML = chatShell();
+    bindChat();
+    renderScenes();
+    setChatMode(CH.mode);
+    if (CH.chatId) {
+      try { await loadChat(CH.chatId); }
+      catch (e) { toast(e.message, true); CH.chatId = null; }
+    } else {
+      var inp = $("#cInput"); if (inp) inp.focus();
     }
-
-    async function refreshStream() {
-      var box = $("#gStream");
-      try {
-        var res = await api("/api/guard/stream?limit=8");
-        var items = res.items || [];
-        $("#gStreamNote").textContent = items.length ? ("最近 " + items.length + " 条") : "";
-        box.innerHTML = streamHtml(items);
-        bindLoop(box);
-      } catch (e) { box.innerHTML = "<div class='empty'>" + esc(e.message) + "</div>"; }
-    }
-
-    $("#gCheck").onclick = function () { runCheck(); };
-    $("#gClear").onclick = function () { $("#gDraft").value = ""; $("#gQ").value = ""; $("#gDraft").focus(); };
-    renderTabs();
-    refreshStream();
-    if (scenes.length) useScene(0);
+    syncExportBtn();
   }
 
   /* ---------------- 回归台 ---------------- */

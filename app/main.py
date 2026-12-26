@@ -8,11 +8,11 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import db, dialogues, guard, judge, rules, sample_data
+from . import chat, db, dialogues, guard, judge, rules, sample_data, sop_templates
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(HERE, "web")
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 app = FastAPI(title="EvalDesk", version=VERSION)
 db.init()
@@ -682,6 +682,62 @@ def v1_chat_completions(payload: dict = Body(...)):
                      "hits": r["hits"], "rewrite": r["rewrite"], "engine": r["engine"],
                      "latency_ms": r["latency_ms"], "action": act},
     }
+
+
+# ----------------------------------------------------------------- 对话式质检台（v0.4）
+@app.get("/api/chat/scenarios")
+def chat_scenarios():
+    return {"items": sop_templates.list_scenarios()}
+
+
+@app.get("/api/chats")
+def chat_list(limit: int = 20):
+    return {"items": chat.list_chats(limit)}
+
+
+@app.post("/api/chat/new")
+def chat_new(payload: dict = Body(default=None)):
+    payload = payload or {}
+    template = payload.get("template") or db.get_settings().get("rule_template") or "cs"
+    cid = chat.new_chat(template=template)
+    return {"chat_id": cid}
+
+
+@app.get("/api/chat/{cid}")
+def chat_detail(cid: int):
+    try:
+        return chat.chat_detail(cid)
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\""))
+
+
+@app.post("/api/chat/turn")
+def chat_turn(payload: dict = Body(...)):
+    payload = payload or {}
+    try:
+        return chat.turn(chat_id=payload.get("chat_id"), text=payload.get("text") or "",
+                         mode=payload.get("mode") or "auto",
+                         use_model=bool(payload.get("use_model")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\""))
+
+
+@app.get("/api/chat/{cid}/export")
+def chat_export(cid: int, fmt: str = "md"):
+    try:
+        text = chat.export_text(cid)
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\""))
+    media = "text/markdown; charset=utf-8" if fmt == "md" else "text/plain; charset=utf-8"
+    return PlainTextResponse(text, media_type=media,
+                             headers={"Content-Disposition": "attachment; filename=evaldesk-chat-%d.%s" % (cid, "md" if fmt == "md" else "txt")})
+
+
+@app.post("/api/chat/clear")
+def chat_clear_all():
+    return chat.clear_chats()
 
 
 # ----------------------------------------------------------------- 静态站点

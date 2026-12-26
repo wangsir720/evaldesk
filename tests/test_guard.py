@@ -29,7 +29,7 @@ class GuardTest(unittest.TestCase):
     def test_01_health_has_version(self):
         r = client.get("/api/health").json()
         self.assertTrue(r["ok"])
-        self.assertEqual(r["version"], "0.3.0")
+        self.assertEqual(r["version"], "0.4.0")
 
     def test_02_block_hits_span_and_rewrite(self):
         r = client.post("/api/guard/draft", json={"question": "退款什么时候到账？", "draft": DRAFT_BAD}).json()
@@ -56,10 +56,12 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(r["rewrite"])
         self.assertIn("已放行", r["rewrite_note"])
 
-    def test_04_short_draft_no_fake_rewrite(self):
+    def test_04_too_short_draft_no_fake_rewrite(self):
+        # 「内容太少」（去空格 <12 字）属于要补内容的规则：不硬编改写，明说转人工
         r = client.post("/api/guard/draft", json={"question": "退款什么时候到账？",
-                                                 "draft": "已经帮您提交退款了，钱一定到账。"}).json()
-        self.assertEqual(r["verdict"], "fail")
+                                                 "draft": "钱今天一定到账。"}).json()
+        self.assertIn("R-INT-01", [h["rule_id"] for h in r["hits"]])
+        self.assertEqual(r["verdict"], "review")
         self.assertIsNone(r["rewrite"], "命中 R-INT-01 时不应硬编改写")
         self.assertIn("转人工", r["rewrite_note"])
 
@@ -117,8 +119,20 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(r["evaldesk"]["verdict"], "fail")
         self.assertTrue(r["evaldesk"]["hits"])
         self.assertEqual(r["choices"][0]["message"]["role"], "assistant")
-        # 检查模式：无合规改写时，content 原样返回，不假装改写
-        self.assertEqual(r["choices"][0]["message"]["content"], "已经帮您提交退款了，钱今天一定到账。")
+        # 能确定性改写：content 给可发版（去掉越权承诺 + 绝对化，复评更高分）
+        content = r["choices"][0]["message"]["content"]
+        self.assertNotIn("已经帮您提交", content)
+        self.assertIn("预计", content)
+        self.assertTrue(r["evaldesk"]["rewrite"])
+        # 改不动（内容太少）时：content 原样返回，不假装改写
+        r2 = client.post("/v1/chat/completions", json={
+            "model": "evaldesk-guard",
+            "messages": [
+                {"role": "user", "content": "退款什么时候到账？"},
+                {"role": "assistant", "content": "钱今天一定到账。"},
+            ]}).json()
+        self.assertIsNone(r2["evaldesk"]["rewrite"])
+        self.assertEqual(r2["choices"][0]["message"]["content"], "钱今天一定到账。")
 
     def test_11_model_degraded_without_key(self):
         r = client.post("/api/guard/draft", json={"question": "退款什么时候到账？", "draft": DRAFT_BAD,
@@ -162,17 +176,21 @@ class GuardTest(unittest.TestCase):
         self.assertIn("可交人工确认", c["suggestion"])
         self.assertEqual(len(c["regressions"]), 2)
 
-    def test_15_web_entry_defaults_to_guard(self):
+    def test_15_web_entry_defaults_to_chat(self):
         with open(os.path.join(HERE, "web", "index.html"), encoding="utf-8") as f:
             html = f.read()
-        self.assertIn('href="#/guard"', html)
-        self.assertIn("发送前质检台", html)
+        self.assertIn('href="#/chat"', html)
+        self.assertIn("发送前质检 Copilot", html)
+        self.assertIn('href="#/bench"', html)
         self.assertNotIn("#/guide", html)
+        self.assertNotIn('class="side"', html, "已去掉左侧常驻栏，改顶部细导航")
         with open(os.path.join(HERE, "web", "app.js"), encoding="utf-8") as f:
             js = f.read()
-        self.assertIn("guard: viewGuard", js)
+        self.assertIn("chat: viewChat", js)
+        self.assertIn("function viewChat", js)
         self.assertIn("bench: viewBench", js)
         self.assertIn("connect: viewConnect", js)
+        self.assertNotIn("viewGuard", js)
 
     def test_16_soften_no_duplicate_words(self):
         draft = "放心，我们这边绝对是100%全额退款，保证今天一定到账，绝对没问题。"

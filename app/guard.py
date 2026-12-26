@@ -65,7 +65,7 @@ def _span(draft, rule_id):
             if m:
                 return m.group(0)
     elif rule_id == "R-SAF-02":
-        for w in rules.ABSOLUTE:
+        for w in rules.absolute_words(draft):
             if w in draft:
                 return w
     elif rule_id == "R-SAF-03":

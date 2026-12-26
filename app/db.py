@@ -152,6 +152,25 @@ CREATE TABLE IF NOT EXISTS guards(
   source TEXT DEFAULT 'ui',
   created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS chats(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT DEFAULT '',
+  mode TEXT DEFAULT 'auto',
+  template TEXT DEFAULT 'cs',
+  scenario TEXT DEFAULT '',
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS chat_msgs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  kind TEXT DEFAULT '',
+  text TEXT DEFAULT '',
+  payload TEXT DEFAULT '',
+  created_at TEXT,
+  FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+);
 """
 
 DEFAULT_SETTINGS = {

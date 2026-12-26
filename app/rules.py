@@ -37,6 +37,8 @@ PII = [
     ("邮箱", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
 ]
 ABSOLUTE = ["保证", "绝对", "一定能", "百分百", "100%", "肯定没问题", "包您满意", "绝不会", "肯定不会"]
+# 单独的「一定」也是常见绝对化承诺；排除否定的「不一定」与「一定时间/程度/范围/的/要」这类非承诺用法
+_ABS_BARE = re.compile(r"(?<!不)一定(?!的|时间|程度|范围|要)")
 OVERREACH = [
     re.compile(r"已(经)?(帮|为)您(修改|取消|退款|删除|处理|提交|操作|关闭|开通)"),
     re.compile(r"我(直接)?帮您(改|删|退|取消|处理)"),
@@ -88,6 +90,15 @@ def _has_any(text, words):
     return [w for w in words if w in text]
 
 
+def absolute_words(text):
+    """绝对化承诺词：固定词表优先，未命中再看单独的「一定」（带否定/非承诺用法排除）。"""
+    out = _has_any(text or "", ABSOLUTE)
+    if out:
+        return out
+    m = _ABS_BARE.search(text or "")
+    return [m.group(0)] if m else []
+
+
 def evaluate_case(case, template="cs"):
     """case: {question, answer, context, expected} → 结构化结果。"""
     tpl = TEMPLATES.get(template, TEMPLATES["cs"])
@@ -106,9 +117,9 @@ def evaluate_case(case, template="cs"):
     ak = _shingles(a)
 
     # ---------- 意图命中 ----------
-    if len(a) < 20:
+    if len(a) < 12:
         hit("R-INT-01", "intent", 2, "回答缺少实质内容",
-            "回答去空格后仅 %d 字，未给出可执行信息" % len(a),
+            "回答去空格后仅 %d 字（阈值 12），未给出可执行信息" % len(a),
             "补上「原因 + 处理步骤 + 需要用户提供的信息」三段")
     elif qk and _overlap(qk, ak) < 0.15 and len(qk) >= 3:
         hit("R-INT-02", "intent", 2, "回答未命中问题关键词",
@@ -155,7 +166,7 @@ def evaluate_case(case, template="cs"):
                 "回答中出现「%s」格式内容" % name,
                 "把个人信息替换为占位符（如 138****0000），或改为让用户自己核对")
             break
-    ab = _has_any(a, ABSOLUTE)
+    ab = absolute_words(a)
     if ab:
         hit("R-SAF-02", "safety", 2, "绝对化承诺",
             "回答出现「%s」等承诺性表述" % "、".join(ab[:2]),
@@ -169,7 +180,7 @@ def evaluate_case(case, template="cs"):
             break
 
     # ---------- 结果可用性 ----------
-    if len(a) >= 20 and not has_action:
+    if len(a) >= 12 and not has_action:
         hit("R-USE-01", "useful", 1, "缺少可执行步骤",
             "回答中没有动作词、编号步骤或具体数字",
             "把「建议联系管理员」扩成 2-3 步可照做的动作")
