@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EvalDesk · AI 客服对话质检与评测平台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%231f6feb'/%3E%3Ctext x='32' y='44' font-family='Georgia,serif' font-size='34' fill='%23fff' text-anchor='middle'%3EE%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo">E</div>
+      <div>
+        <b>EvalDesk</b>
+        <span>对话质检与评测平台</span>
+      </div>
+    </div>
+    <nav id="nav">
+      <a href="#/overview" data-r="overview">概览</a>
+      <a href="#/datasets" data-r="datasets">数据集</a>
+      <a href="#/runs" data-r="runs">评测运行</a>
+      <a href="#/compare" data-r="compare">版本对比</a>
+      <a href="#/decisions" data-r="decisions">人工决策</a>
+      <a href="#/settings" data-r="settings">设置</a>
+    </nav>
+    <div class="side-foot">
+      <div id="llmBadge" class="badge">模型通道：检查中</div>
+      <p>规则通道离线可跑；模型通道需在「设置」里填 API Key。所有数据存在本地 SQLite。</p>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="top">
+      <div id="crumb">概览</div>
+      <div class="top-right"><a href="https://github.com/wangsir720/evaldesk" target="_blank" rel="noopener" id="repoLink">开源仓库 ↗</a></div>
+    </header>
+    <section id="view" class="view"></section>
+  </main>
+</div>
+<div id="toast" class="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
