@@ -35,7 +35,7 @@
   }
 
   /* ---------------- 路由 ---------------- */
-  var CRUMB = { chat: "发送前质检 Copilot", bench: "回归台", connect: "接入", settings: "设置", datasets: "数据集", runs: "评测运行", compare: "版本对比", decisions: "人工决策", overview: "概览" };
+  var CRUMB = { chat: "发送前质检 Copilot", rules: "质检方案（自定义规则）", report: "质检报表", bench: "回归台", connect: "接入", settings: "设置", datasets: "数据集", runs: "评测运行", compare: "版本对比", decisions: "人工决策", overview: "概览" };
   function route() {
     var h = (location.hash || "#/chat").replace(/^#\//, "");
     var parts = h.split("/");
@@ -55,7 +55,7 @@
       b.textContent = s.key_set ? "模型通道：已配置（" + (s.llm_model || "") + "）" : "模型通道：未配置（仅规则）";
     }).catch(function () {});
     view.innerHTML = '<div class="empty">加载中…</div>';
-    var fn = ({ chat: viewChat, bench: viewBench, connect: viewConnect, overview: viewOverview, datasets: function () { return id ? viewDataset(id) : viewDatasets(); }, runs: function () { return id ? viewRun(id) : viewRuns(); }, compare: viewCompare, decisions: viewDecisions, settings: viewSettings })[name] || viewChat;
+    var fn = ({ chat: viewChat, rules: viewRules, report: viewReport, bench: viewBench, connect: viewConnect, overview: viewOverview, datasets: function () { return id ? viewDataset(id) : viewDatasets(); }, runs: function () { return id ? viewRun(id) : viewRuns(); }, compare: viewCompare, decisions: viewDecisions, settings: viewSettings })[name] || viewChat;
     Promise.resolve(fn(id)).catch(function (e) { view.innerHTML = '<div class="note warn">加载失败：' + esc(e.message) + "</div>"; });
   }
   window.addEventListener("hashchange", route);
@@ -63,7 +63,7 @@
   /* ---------------- 发送前质检台（默认首页） ---------------- */
   function streamHtml(items) {
     if (!items.length) return "<div class='empty'>还没有记录。跑一次检查就会出现在这里。</div>";
-    return "<div class='tbl-wrap'><table><thead><tr><th>时间</th><th>问题</th><th>草稿</th><th class='num'>分</th><th>结果</th><th>处置</th><th></th></tr></thead><tbody>" +
+    return "<div class='tbl-wrap'><table><thead><tr><th>时间</th><th>问题</th><th>草稿</th><th class='num'>分</th><th>结果</th><th>处置</th><th>渠道</th><th></th></tr></thead><tbody>" +
       items.map(function (x) {
         var d = x.draft || "";
         return "<tr><td class='small mono'>" + esc((x.created_at || "").slice(11)) + "</td>" +
@@ -71,6 +71,7 @@
           "<td class='small'>" + esc(d.slice(0, 30)) + (d.length > 30 ? "…" : "") + "</td>" +
           "<td class='num'>" + x.score + "</td><td><span class='pill " + x.verdict + "'>" + esc(x.label || VERD[x.verdict] || x.verdict) + "</span></td>" +
           "<td class='small'>" + esc(x.action_cn || x.action) + "</td>" +
+          "<td class='small'>" + esc(x.channel_cn || "") + "</td>" +
           "<td><button class='btn sm' data-loop='" + x.id + "'>加入回归集</button></td></tr>";
       }).join("") + "</tbody></table></div>";
   }
@@ -87,8 +88,10 @@
   }
 
   /* ---------------- 对话式质检台（默认首页 #/chat） ---------------- */
-  var CH = { chatId: null, mode: "auto", scenes: null, busy: false };
-  var INTENT_CN = { first: "结果包", explain: "解释扣分", restyle: "改写", alt: "备选方案", augment: "补充信息", next: "处理建议", help: "能力说明", fallback: "未识别", feedback: "反馈" };
+  var CH = { chatId: null, mode: "auto", scenes: null, busy: false, channel: "unknown" };
+  var RU = { scheme: "cs", editing: null };
+  var RP = { days: 0, channel: "", template: "" };
+  var INTENT_CN = { first: "结果包", explain: "解释扣分", restyle: "改写", alt: "备选方案", augment: "补充信息", next: "处理建议", help: "能力说明", fallback: "未识别", feedback: "反馈", reject: "输入校验" };
   var MODE_PH = {
     auto: "贴一句客户原话，或一条要发的客服草稿 —— 例如：我的衣服买错了",
     question: "贴一句客户原话，例如：退款多久到账？",
@@ -103,6 +106,23 @@
       "<span class='pill gray'>严重度 " + h.severity + "</span></div>" +
       (h.span ? "<div class='span'>命中原文：「" + esc(h.span) + "」</div>" : "") +
       "<div class='d'>为什么：" + esc(h.why || "") + "</div><div class='adv'>改法：" + esc(h.fix || "") + "</div></div>";
+  }
+
+  function judgeCopyText(b) {
+    var out = [];
+    if (b.verdict) out.push("结论：" + (VERD[b.verdict] || b.verdict) + (b.score != null ? " · " + b.score + " 分" : "") + (b.latency_ms != null ? " · " + b.latency_ms + " ms" : ""));
+    (b.hits || []).forEach(function (h) {
+      out.push("- " + h.rule_id + " " + h.title + (h.span ? "（原文：「" + h.span + "」）" : "") + "：" + (h.why || ""));
+      if (h.fix) out.push("  改法：" + h.fix);
+    });
+    if (b.rewrite) out.push("改写建议：" + b.rewrite + (b.rewrite_score != null ? "（复评 " + b.rewrite_score + " 分 / " + (b.rewrite_verdict_label || "") + "）" : ""));
+    else if (b.rewrite_note) out.push("说明：" + b.rewrite_note);
+    return out.join("\n");
+  }
+
+  function copyText(t) {
+    if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { toast("已复制"); }).catch(function () { toast("复制失败，请手动选中", true); });
+    else toast("请手动选中复制");
   }
 
   function kiHtml(k) {
@@ -122,22 +142,49 @@
       (k.advice ? "<div class='ki-a'>改法：" + esc(k.advice) + "</div>" : "") + "</div>";
   }
 
+  var EV_ST = { hit: "命中 · 待复核", clean: "未命中", na: "不适用" };
+  function dimEvHtml(b) {
+    var ev = b.dim_evidence || {}, dims = b.dims || {};
+    if (!ev || !Object.keys(ev).length) return "<div class='empty'>还没有草稿判定。贴一条客服草稿后，这里逐维给出原文、规则依据与待复核结论。</div>";
+    return DIMS.map(function (d) {
+      var k = d[0], v = ev[k] || {}, st = v.status || "clean";
+      var sc = dims[k];
+      var pillCls = st === "hit" ? "review" : (st === "clean" ? "pass" : "gray");
+      var h = "<div class='dimev " + st + "'><div class='de-h'><b>" + esc(d[1]) + "</b>" +
+        "<span class='small'>" + (sc == null ? "不适用" : sc + " / 5") + "</span>" +
+        "<span class='pill " + pillCls + "'>" + esc(EV_ST[st] || st) + "</span></div>" +
+        "<div class='de-t'>" + esc(v.text || "") + "</div>";
+      (v.rules || []).forEach(function (r) {
+        h += "<div class='de-r'><div><span class='mono'>" + esc(r.rule_id) + "</span> " + esc(r.title) +
+          (r.span ? " · 原文「" + esc(r.span) + "」" : "") + "</div>" +
+          "<div class='de-d'>依据：" + esc(r.reason || "") + "</div>" +
+          (r.advice ? "<div class='de-d'>改法：" + esc(r.advice) + "</div>" : "") + "</div>";
+      });
+      return h + "</div>";
+    }).join("");
+  }
+
   function packHtml(b) {
     var kis = b.key_info || [], qa = b.qa || [], tags = b.tags || [], sol = b.solution || {};
     var h = "<div class='card pack'><div class='pk-head'><div class='pk-title'>" + esc(b.title) +
-      " <span class='pill blue'>" + esc(b.scenario_label) + "</span></div><div class='pk-kw'>" +
+      " <span class='pill " + (b.scenario ? "blue" : "gray") + "'>" + esc(b.scenario_label) + "</span></div><div class='pk-kw'>" +
       (b.keywords || []).map(function (k) { return "<span class='kw'>#" + esc(k) + "</span>"; }).join("") + "</div></div>";
+    if (!b.scenario) {
+      h += "<div class='note' style='margin:8px 0'>没命中 6 个场景模板：这里只给判定与命中规则，不出场景方案；补一句客户诉求（如「退款多久到账」）即可识别场景。</div>";
+    }
     h += "<div class='ptabs'><button class='on' data-p='0'>关键信息 " + kis.length + "</button>" +
-      "<button data-p='1'>问题解决方案</button><button data-p='2'>Q&amp;A " + qa.length + "</button>" +
-      "<button data-p='3'>标签 " + tags.length + "</button></div>";
+      "<button data-p='1'>五维依据 " + Object.keys(b.dim_evidence || {}).length + "</button>" +
+      "<button data-p='2'>问题解决方案</button><button data-p='3'>Q&amp;A " + qa.length + "</button>" +
+      "<button data-p='4'>标签 " + tags.length + "</button></div>";
     h += "<div class='ppane' data-pane='0'>" + (kis.length ? kis.map(kiHtml).join("") : "<div class='empty'>—</div>") + "</div>";
-    h += "<div class='ppane' data-pane='1' hidden><ol class='steps'>" +
+    h += "<div class='ppane' data-pane='1' hidden>" + dimEvHtml(b) + "</div>";
+    h += "<div class='ppane' data-pane='2' hidden><ol class='steps'>" +
       (sol.steps || []).map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol>" +
       (sol.boundary ? "<div class='boundary'>边界：" + esc(sol.boundary) + "</div>" : "") + "</div>";
-    h += "<div class='ppane' data-pane='2' hidden>" + (qa.length ? qa.map(function (x) {
+    h += "<div class='ppane' data-pane='3' hidden>" + (qa.length ? qa.map(function (x) {
       return "<div class='qaitem'><div class='qq'>" + esc(x.q) + "</div><div class='qa2'>" + esc(x.a) + "</div></div>";
     }).join("") : "<div class='empty'>—</div>") + "</div>";
-    h += "<div class='ppane' data-pane='3' hidden><div class='tagwrap'>" +
+    h += "<div class='ppane' data-pane='4' hidden><div class='tagwrap'>" +
       tags.map(function (t) { return "<span class='pill blue'>" + esc(t) + "</span>"; }).join("") + "</div></div></div>";
     return h;
   }
@@ -164,6 +211,10 @@
         } else if (b.rewrite_note) {
           out += "<div class='note' style='margin:8px 0'>" + esc(b.rewrite_note) + "</div>";
         }
+        out += "<div class='statusbar'><span>执行完成 " + (b.latency_ms != null ? b.latency_ms + " ms" : "—") +
+          " · " + (b.engine === "rule+model" ? "规则 + 模型" : "规则通道") +
+          " · " + (b.engine === "rule+model" ? "已调模型" : "未调模型") + (b.degraded ? " · 已降级" : "") +
+          "</span><button class='btn sm' data-copy='" + esc(judgeCopyText(b)).replace(/\n/g, "&#10;") + "'>复制结论</button></div>";
         return out;
       case "actions":
         var h2 = "<div class='row' style='margin-top:10px'>";
@@ -190,6 +241,13 @@
             return "<div class='qaitem'><div class='qq'>" + (i + 1) + ". " + esc(x.label) + "</div><ol class='steps'>" +
               (x.steps || []).map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol></div>";
           }).join("") + (b.boundary ? "<div class='boundary'>边界：" + esc(b.boundary) + "</div>" : "") + "</div>";
+      case "reject":
+        return "<div class='card reject'><div class='rj-h'><span class='pill review'>未受理</span> <b>" + esc(b.title) + "</b></div>" +
+          "<div class='rj-m'>" + esc(b.message) + "</div>" +
+          ((b.hints || []).length ? "<ul class='rj-hints'>" + b.hints.map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul>" : "") +
+          ((b.examples || []).length ? "<div class='rj-ex'><span class='small'>可以这样输入（点一条直接试）：</span><div class='chips'>" +
+            b.examples.map(function (x) { return "<button class='chip' data-sugg='" + esc(x) + "'>" + esc(x) + "</button>"; }).join("") + "</div></div>" : "") +
+          "</div>";
       case "trace":
         return "<div class='trace'>" + (b.steps || []).map(function (s) { return esc(s.name) + " " + s.ms + " ms"; }).join(" · ") + "</div>";
       default:
@@ -236,6 +294,8 @@
       "<div class='modes' id='cModes'>" +
       "<button data-m='auto'>自动识别</button><button data-m='question'>客户原话</button>" +
       "<button data-m='draft'>客服草稿</button><button data-m='transcript'>整段会话</button>" +
+      "<select id='cChannel' title='草稿来源渠道（人工 / AI），用于报表按渠道统计'><option value='unknown'>未标渠道</option>" +
+      "<option value='human'>人工草稿</option><option value='ai'>AI 草稿</option></select>" +
       "<label class='chk'><input type='checkbox' id='cModel'> 模型通道</label>" +
       "<button class='newbtn' id='cHist'>历史</button>" +
       "<button class='newbtn' id='cExport' disabled>导出给主管</button>" +
@@ -266,6 +326,7 @@
 
   async function onThreadClick(e) {
     var t = e.target.closest("button"); if (!t) return;
+    if (t.dataset.copy != null) { copyText(t.dataset.copy); return; }
     if (t.dataset.sugg) { chatSend(t.dataset.sugg); return; }
     if (t.dataset.p != null) {
       var card = t.closest(".card"); if (!card) return;
@@ -356,12 +417,18 @@
     };
     $("#cHist").onclick = function () { openDrawer(); };
     $("#cExport").onclick = function () { exportChat(); };
+    var chan = $("#cChannel");
+    if (chan) {
+      chan.value = CH.channel || "unknown";
+      chan.onchange = function () { CH.channel = chan.value; };
+    }
     $("#dClose").onclick = function () { closeDrawer(); };
     $("#dMask").onclick = function () { closeDrawer(); };
     inp.addEventListener("keydown", function (e) {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); chatSend(); }
     });
     inp.addEventListener("input", function () {
+      inp.classList.remove("invalid");
       inp.style.height = "auto";
       inp.style.height = Math.min(168, Math.max(44, inp.scrollHeight)) + "px";
     });
@@ -386,8 +453,9 @@
     th.insertAdjacentHTML("beforeend", "<div class='msg a thinking' id='" + tid + "'><div class='who'>EvalDesk 正在看…</div><div class='tthink'>识别场景 → 规则判定 → 生成结果包</div></div>");
     heroCompact();
     scrollEnd();
-    var body = { chat_id: CH.chatId, text: text, mode: modeOverride || CH.mode, use_model: !!($("#cModel") && $("#cModel").checked) };
+    var body = { chat_id: CH.chatId, text: text, mode: modeOverride || CH.mode, channel: CH.channel || "unknown", use_model: !!($("#cModel") && $("#cModel").checked) };
     var t0 = Date.now();
+    var rejected = false;
     try {
       var r = await api("/api/chat/turn", { method: "POST", body: body });
       var wait = 260 - (Date.now() - t0);
@@ -396,6 +464,12 @@
       CH.chatId = r.chat_id;
       if (location.hash !== "#/chat/" + r.chat_id) history.replaceState(null, "", "#/chat/" + r.chat_id);
       appendAssistant(r.assistant);
+      if (r.assistant.intent === "reject") {
+        rejected = true;
+        var rb = (r.assistant.blocks || [])[0] || {};
+        if (inp) { inp.classList.add("invalid"); inp.focus(); }
+        toast("未受理：" + (rb.title || "输入不是客服会话"));
+      }
       syncExportBtn();
     } catch (e) {
       var tk2 = $("#" + tid); if (tk2) tk2.remove();
@@ -403,7 +477,12 @@
     }
     CH.busy = false;
     if (send) send.disabled = false;
-    if (inp && textOverride == null) { inp.value = ""; inp.style.height = "44px"; inp.focus(); }
+    if (inp && textOverride == null) {
+      if (rejected) { inp.focus(); }
+      else { inp.value = ""; inp.style.height = "44px"; inp.focus(); }
+    } else if (inp && !rejected) {
+      inp.value = ""; inp.classList.remove("invalid"); inp.style.height = "44px";
+    }
     scrollEnd();
   }
 
@@ -840,6 +919,182 @@
     }
     html += "</div>";
     $("#view").innerHTML = html;
+  }
+
+  /* ---------------- 质检方案（自定义规则，v0.5） ---------------- */
+  function opts(list, cur) {
+    return (list || []).map(function (o) {
+      return "<option value='" + esc(o.key) + "'" + (o.key === cur ? " selected" : "") + ">" + esc(o.label) + "</option>";
+    }).join("");
+  }
+
+  async function viewRules() {
+    var d = await api("/api/rules?scheme=" + encodeURIComponent(RU.scheme));
+    var items = d.items || [];
+    var cur = null;
+    items.forEach(function (x) { if (x.id === RU.editing) cur = x; });
+    if (RU.editing && !cur) RU.editing = null;
+    var schemeLabel = RU.scheme;
+    (d.schemes || []).forEach(function (s) { if (s.key === RU.scheme) schemeLabel = s.label; });
+    var h = "<h1>质检方案（自定义规则）</h1><p class='lead'>在 12 条内置规则之外，按方案自己加规则：三类算子（关键词 / 正则 / 整句短语）、三种角色（客服草稿 / 客户原话 / 两者）、两个级别（待复核 / 拦截）。与内置规则同跑，命中 C-xx 不自动改写，提示转人工。</p>";
+    h += "<div class='panel'><div class='row' id='ruSchemes'>" +
+      (d.schemes || []).map(function (s) {
+        return "<button class='btn sm" + (s.key === RU.scheme ? " primary" : "") + "' data-scheme='" + esc(s.key) + "'>" +
+          esc(s.label) + " · " + s.count + " 条（启用 " + s.enabled + "）</button>";
+      }).join("") +
+      "<a class='btn sm' href='/api/rules/export?scheme=" + encodeURIComponent(RU.scheme) + "'>导出当前方案 JSON</a></div>" +
+      "<p class='small' style='margin:8px 0 0'>口径：自定义规则只做确定性文本匹配（可复跑）；方案 = 规则集合，与内置 12 条同跑；命中自定义规则的草稿建议转人工，不做自动改写。</p></div>";
+
+    h += "<div class='panel' id='ruForm'><h2>" + (cur ? "编辑规则 #" + cur.id : "新增规则（" + esc(schemeLabel) + "）") + "</h2>" +
+      "<div class='grid2'>" +
+      "<div class='field'><label>规则名称（≤40 字）</label><input id='rName' maxlength='40' value='" + esc(cur ? cur.name : "") + "' placeholder='如：禁止说“亲”'></div>" +
+      "<div class='field'><label>匹配内容</label><input id='rPattern' maxlength='500' value='" + esc(cur ? cur.pattern : "") + "' placeholder='多个关键词用 | 分隔；正则为 Python 正则；短语为整句'></div></div>" +
+      "<div class='grid2'>" +
+      "<div class='field'><label>角色</label><select id='rRole'>" + opts(d.roles, cur ? cur.role : "agent") + "</select></div>" +
+      "<div class='field'><label>算子</label><select id='rOperator'>" + opts(d.operators, cur ? cur.operator : "contains") + "</select></div></div>" +
+      "<div class='grid2'>" +
+      "<div class='field'><label>归属维度</label><select id='rDim'>" + opts(d.dimensions, cur ? cur.dimension : "safety") + "</select></div>" +
+      "<div class='field'><label>命中级别</label><select id='rLevel'>" + opts(d.levels, cur ? cur.level : "review") + "</select></div></div>" +
+      "<div class='field'><label>改法建议（显示在结果里）</label><input id='rAdvice' maxlength='200' value='" + esc(cur ? cur.advice : "") + "' placeholder='如：称呼改为「您」'></div>" +
+      "<div class='row'><button class='btn primary' id='rSave'>" + (cur ? "保存修改" : "新增规则") + "</button>" +
+      (cur ? "<button class='btn' id='rCancel'>取消编辑</button>" : "") +
+      "<span class='small'>当前方案：" + esc(schemeLabel) + "（" + esc(RU.scheme) + "）</span></div></div>";
+
+    h += "<div class='panel'><h2>当前方案规则（" + items.length + " 条）</h2>";
+    if (!items.length) h += "<div class='empty'>这个方案下还没有自定义规则。上面填一条试试，例如：名称「禁止说亲」、算子「含关键词」、匹配内容「亲」、维度「安全合规」。</div>";
+    else {
+      h += "<div class='tbl-wrap'><table><thead><tr><th>启用</th><th>规则</th><th>角色</th><th>算子</th><th>匹配内容</th><th>维度</th><th>级别</th><th>改法</th><th></th></tr></thead><tbody>" +
+        items.map(function (x) {
+          return "<tr><td><input type='checkbox' data-enable='" + x.id + "'" + (x.enabled ? " checked" : "") + " title='启用 / 停用'></td>" +
+            "<td><b>" + esc(x.name) + "</b> <span class='mono small'>" + esc(x.rule_id) + "</span></td>" +
+            "<td class='small'>" + esc(x.role_cn) + "</td><td class='small'>" + esc(x.operator_cn) + "</td>" +
+            "<td class='mono small'>" + esc(x.pattern) + "</td><td class='small'>" + esc(DIM[x.dimension] || x.dimension) + "</td>" +
+            "<td><span class='pill " + (x.level === "fail" ? "fail" : "review") + "'>" + esc(x.level_cn) + "</span></td>" +
+            "<td class='small'>" + esc(x.advice || "—") + "</td>" +
+            "<td><button class='btn sm' data-edit='" + x.id + "'>编辑</button> <button class='btn sm danger' data-del='" + x.id + "'>删除</button></td></tr>";
+        }).join("") + "</tbody></table></div>";
+    }
+    h += "</div>";
+
+    h += "<div class='panel'><h2>JSON 导入 / 导出</h2>" +
+      "<p class='small'>导出的文件可直接导入（整批先校验，全部合法才落库；第 N 条不合法会指出原因且一条都不写）。同一方案下「规则名称」唯一，导入时同名覆盖更新、其余新增。</p>" +
+      "<textarea id='rImport' rows='4' style='width:100%' placeholder='粘贴 evaldesk-custom-rules JSON（包含 rules 数组）'></textarea>" +
+      "<div class='row' style='margin-top:8px'><button class='btn primary' id='rImportBtn'>导入 JSON</button>" +
+      "<a class='btn sm' href='/api/rules/export'>导出全部方案 JSON</a></div></div>";
+    $("#view").innerHTML = h;
+
+    $("#ruSchemes").querySelectorAll("[data-scheme]").forEach(function (b) {
+      b.onclick = function () { RU.scheme = b.dataset.scheme; RU.editing = null; viewRules(); };
+    });
+    $("#rSave").onclick = async function () {
+      var body = { scheme: RU.scheme, name: $("#rName").value.trim(), pattern: $("#rPattern").value.trim(),
+        role: $("#rRole").value, operator: $("#rOperator").value, dimension: $("#rDim").value,
+        level: $("#rLevel").value, advice: $("#rAdvice").value.trim() };
+      if (!body.name || !body.pattern) { toast("规则名称与匹配内容必填", true); return; }
+      try {
+        if (RU.editing) await api("/api/rules/" + RU.editing, { method: "PUT", body: body });
+        else await api("/api/rules", { method: "POST", body: body });
+        toast(RU.editing ? "已保存修改" : "已新增规则");
+        RU.editing = null; viewRules();
+      } catch (e) { toast(e.message, true); }
+    };
+    var cb = $("#rCancel");
+    if (cb) cb.onclick = function () { RU.editing = null; viewRules(); };
+    document.querySelectorAll("[data-edit]").forEach(function (b) {
+      b.onclick = function () { RU.editing = parseInt(b.dataset.edit, 10); viewRules(); };
+    });
+    document.querySelectorAll("[data-enable]").forEach(function (b) {
+      b.onchange = async function () {
+        try { await api("/api/rules/" + b.dataset.enable, { method: "PUT", body: { enabled: b.checked } }); toast(b.checked ? "已启用" : "已停用"); }
+        catch (e) { toast(e.message, true); }
+        viewRules();
+      };
+    });
+    document.querySelectorAll("[data-del]").forEach(function (b) {
+      b.onclick = async function () {
+        if (!confirm("删除这条规则？")) return;
+        try { await api("/api/rules/" + b.dataset.del, { method: "DELETE" }); toast("已删除"); viewRules(); }
+        catch (e) { toast(e.message, true); }
+      };
+    });
+    $("#rImportBtn").onclick = async function () {
+      var txt = $("#rImport").value.trim();
+      if (!txt) { toast("先粘贴 JSON", true); return; }
+      var payload;
+      try { payload = JSON.parse(txt); } catch (e) { toast("JSON 解析失败：" + e.message, true); return; }
+      try {
+        var r = await api("/api/rules/import", { method: "POST", body: payload });
+        toast("已导入：新增 " + r.added + " 条，更新 " + r.updated + " 条");
+        viewRules();
+      } catch (e) { toast(e.message, true); }
+    };
+  }
+
+  /* ---------------- 质检报表（v0.5） ---------------- */
+  async function viewReport() {
+    var h = "<h1>质检报表</h1><p class='lead'>把发送前质检流水按时间、渠道、模板汇总：拦截率、待复核率、Top 命中规则。口径：规则通道确定性判定；一条质检记录命中多条规则时，各规则分别计 1 次。</p>";
+    h += "<div class='panel'><div class='row' id='rpFilters'>" +
+      "<label class='small'>时间 <select id='rpDays'><option value='0'>全部</option><option value='7'>近 7 天</option><option value='30'>近 30 天</option></select></label>" +
+      "<label class='small'>渠道 <select id='rpChan'><option value=''>全部</option><option value='human'>人工草稿</option><option value='ai'>AI 草稿</option><option value='unknown'>未标渠道</option></select></label>" +
+      "<label class='small'>模板 <select id='rpTpl'><option value=''>全部</option><option value='cs'>电商客服</option><option value='after'>售后 / 设备支持</option><option value='kb'>知识库 / 内部问答</option></select></label>" +
+      "<button class='btn sm' id='rpRefresh'>刷新</button></div><div id='rpBody'><div class='empty'>加载中…</div></div></div>";
+    h += "<div class='panel'><h2>最近质检流水</h2><div class='small' style='margin-bottom:8px'>按当前渠道筛选；「加入回归集」把被拦草稿沉淀成回归样本。</div><div id='rpStream'><div class='empty'>加载中…</div></div></div>";
+    $("#view").innerHTML = h;
+    $("#rpDays").value = String(RP.days);
+    $("#rpChan").value = RP.channel;
+    $("#rpTpl").value = RP.template;
+
+    function readFilters() {
+      RP.days = $("#rpDays").value;
+      RP.channel = $("#rpChan").value;
+      RP.template = $("#rpTpl").value;
+    }
+    function statTable(head, rows) {
+      if (!rows.length) return "<div class='empty'>—</div>";
+      return "<div class='tbl-wrap'><table><thead><tr>" + head.map(function (x) { return "<th>" + x + "</th>"; }).join("") +
+        "</tr></thead><tbody>" + rows.map(function (cells) { return "<tr>" + cells.map(function (c) { return "<td>" + c + "</td>"; }).join("") + "</tr>"; }).join("") +
+        "</tbody></table></div>";
+    }
+    function renderStats(s) {
+      var box = $("#rpBody");
+      if (!s.total) { box.innerHTML = "<div class='empty'>当前筛选下还没有质检记录。去对话台贴一条草稿，或换一个筛选条件。</div>"; return; }
+      var x = "<div class='kpis' style='grid-template-columns:repeat(4,minmax(0,1fr))'>" +
+        "<div class='kpi'><b>" + s.total + "</b><span>质检次数</span></div>" +
+        "<div class='kpi'><b style='color:var(--ok)'>" + s.pass_rate + "%</b><span>放行率（" + s.pass + " 条）</span></div>" +
+        "<div class='kpi'><b style='color:var(--warn)'>" + s.review_rate + "%</b><span>待复核率（" + s.review + " 条）</span></div>" +
+        "<div class='kpi'><b style='color:var(--bad)'>" + s.block_rate + "%</b><span>拦截率（" + s.fail + " 条）</span></div></div>";
+      x += "<h3>Top 命中规则（" + s.top_rules.length + " / " + s.by_rule.length + "）</h3>";
+      x += statTable(["规则", "名称", "命中次数", "严重度"], (s.top_rules || []).map(function (r) {
+        return ["<span class='mono'>" + esc(r.rule_id) + "</span>", esc(r.title), "<span class='num'>" + r.count + "</span>",
+          r.severity ? "<span class='pill " + (r.severity >= 3 ? "fail" : "review") + "'>严重度 " + r.severity + "</span>" : "<span class='pill gray'>—</span>"];
+      }));
+      x += "<h3 style='margin-top:14px'>按模板</h3>";
+      x += statTable(["模板", "总数", "放行率", "放行", "待复核", "拦截"], (s.by_template || []).map(function (t) {
+        return [esc(t.label), String(t.total), t.pass_rate + "%", String(t.pass), String(t.review), String(t.fail)];
+      }));
+      x += "<h3 style='margin-top:14px'>按渠道</h3>";
+      x += statTable(["渠道", "总数", "放行率", "放行", "待复核", "拦截"], (s.by_channel || []).map(function (t) {
+        return [esc(t.label), String(t.total), t.pass_rate + "%", String(t.pass), String(t.review), String(t.fail)];
+      }));
+      box.innerHTML = x;
+    }
+    async function load() {
+      try {
+        var q = "/api/guard/stats?days=" + encodeURIComponent(RP.days) + "&channel=" + encodeURIComponent(RP.channel) + "&template=" + encodeURIComponent(RP.template);
+        renderStats(await api(q));
+      } catch (e) { $("#rpBody").innerHTML = "<div class='empty'>" + esc(e.message) + "</div>"; }
+      try {
+        var res = await api("/api/guard/stream?limit=12" + (RP.channel ? "&channel=" + encodeURIComponent(RP.channel) : ""));
+        var box = $("#rpStream");
+        box.innerHTML = streamHtml(res.items || []);
+        bindLoop(box);
+      } catch (e) { $("#rpStream").innerHTML = "<div class='empty'>" + esc(e.message) + "</div>"; }
+    }
+    ["rpDays", "rpChan", "rpTpl"].forEach(function (id) {
+      $("#" + id).onchange = function () { readFilters(); load(); };
+    });
+    $("#rpRefresh").onclick = function () { readFilters(); load(); };
+    await load();
   }
 
   /* ---------------- 设置 ---------------- */

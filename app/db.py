@@ -21,7 +21,15 @@ def init(path=None):
     os.makedirs(os.path.dirname(_DB_PATH), exist_ok=True)
     with conn() as c:
         c.executescript(SCHEMA)
+        _migrate(c)
     return _DB_PATH
+
+
+def _migrate(c):
+    """旧库平滑升级：已存在但缺列的旧表补列（CREATE TABLE IF NOT EXISTS 不会加新列）。"""
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(guards)")}
+    if "channel" not in cols:
+        c.execute("ALTER TABLE guards ADD COLUMN channel TEXT DEFAULT 'unknown'")
 
 
 class conn:
@@ -150,6 +158,21 @@ CREATE TABLE IF NOT EXISTS guards(
   latency_ms INTEGER DEFAULT 0,
   action TEXT DEFAULT 'blocked',
   source TEXT DEFAULT 'ui',
+  channel TEXT DEFAULT 'unknown',
+  created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS custom_rules(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  scheme TEXT DEFAULT 'cs',
+  name TEXT NOT NULL,
+  role TEXT DEFAULT 'agent',
+  operator TEXT DEFAULT 'contains',
+  pattern TEXT NOT NULL,
+  dimension TEXT DEFAULT 'safety',
+  level TEXT DEFAULT 'review',
+  advice TEXT DEFAULT '',
+  enabled INTEGER DEFAULT 1,
+  builtin INTEGER DEFAULT 0,
   created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS chats(

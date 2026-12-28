@@ -8,11 +8,11 @@ from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import chat, db, dialogues, guard, judge, rules, sample_data, sop_templates
+from . import chat, custom_rules, db, dialogues, guard, judge, rules, sample_data, sop_templates
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(HERE, "web")
-VERSION = "0.4.0"
+VERSION = "0.5.1"
 
 app = FastAPI(title="EvalDesk", version=VERSION)
 db.init()
@@ -199,6 +199,7 @@ def _run_eval(did, vid, mode, template):
         degraded, degrade_reason = True, "未配置模型 API Key，已降级为规则通道"
 
     tpl = rules.TEMPLATES.get(template, rules.TEMPLATES["cs"])
+    custom = custom_rules.enabled_for(template)
     max_model = int(settings.get("llm_max_cases") or 200)
     results = []
     tokens_in = tokens_out = 0
@@ -209,7 +210,7 @@ def _run_eval(did, vid, mode, template):
             continue
         case = {"question": cs["question"], "answer": ans[cs["ext_id"]],
                 "context": cs["context"], "expected": cs["expected"]}
-        r = rules.evaluate_case(case, template)
+        r = rules.evaluate_case(case, template, custom=custom)
         row = {"ext_id": cs["ext_id"], "question": cs["question"], "answer": case["answer"],
                "context": cs["context"], "scores": r["dims"], "total": r["total"],
                "verdict": r["verdict"], "issues": r["issues"], "judge": None,
@@ -558,7 +559,8 @@ def _guard_eval(payload, source="ui"):
             template=payload.get("template") or db.get_settings().get("rule_template") or "cs",
             expected=payload.get("expected") or "", suggest=payload.get("suggest") or "",
             use_model=bool(payload.get("use_model")), save=True, source=source,
-            session_id=payload.get("session_id") or "")
+            session_id=payload.get("session_id") or "",
+            channel=payload.get("channel") or "unknown")
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -583,8 +585,73 @@ def guard_accept(payload: dict = Body(...)):
 
 
 @app.get("/api/guard/stream")
-def guard_stream(limit: int = 10):
-    return {"items": guard.list_guards(limit)}
+def guard_stream(limit: int = 10, channel: str = ""):
+    return {"items": guard.list_guards(limit, channel=channel)}
+
+
+@app.get("/api/guard/stats")
+def guard_stats(days: int = 0, channel: str = "", template: str = ""):
+    """汇总报表：拦截率 / 待复核率 / Top 命中规则 / 按模板 / 按渠道。"""
+    return guard.stats(days=days, channel=channel, template=template)
+
+
+# ----------------------------------------------------------------- 自定义规则（质检方案）
+@app.get("/api/rules")
+def rules_list(scheme: str = ""):
+    return {"items": custom_rules.list_rules(scheme),
+            "schemes": custom_rules.scheme_stats(),
+            "operators": [{"key": k, "label": v} for k, v in custom_rules.OPERATORS.items()],
+            "roles": [{"key": k, "label": v} for k, v in custom_rules.ROLES.items()],
+            "levels": [{"key": k, "label": v} for k, v in custom_rules.LEVELS.items()],
+            "dimensions": [{"key": k, "label": v} for k, v in rules.DIMENSIONS]}
+
+
+@app.post("/api/rules")
+def rules_create(payload: dict = Body(...)):
+    try:
+        return custom_rules.create_rule(payload)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/rules/export")
+def rules_export(scheme: str = ""):
+    data = custom_rules.export_rules(scheme)
+    body = db.dumps(data)
+    fn = "evaldesk-rules-%s.json" % (scheme or "all")
+    return Response(content=body, media_type="application/json; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="%s"' % fn})
+
+
+@app.post("/api/rules/import")
+def rules_import(payload: dict = Body(...)):
+    try:
+        return custom_rules.import_rules(payload)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/rules/{rid}")
+def rules_update(rid: int, payload: dict = Body(...)):
+    try:
+        return custom_rules.update_rule(rid, payload)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\""))
+
+
+@app.delete("/api/rules/{rid}")
+def rules_delete(rid: int):
+    try:
+        return custom_rules.delete_rule(rid)
+    except KeyError as e:
+        raise HTTPException(404, str(e).strip("'\""))
+
+
+@app.post("/api/rules/clear")
+def rules_clear():
+    return custom_rules.clear_rules()
 
 
 @app.post("/api/guard/to_case")
@@ -717,7 +784,8 @@ def chat_turn(payload: dict = Body(...)):
     try:
         return chat.turn(chat_id=payload.get("chat_id"), text=payload.get("text") or "",
                          mode=payload.get("mode") or "auto",
-                         use_model=bool(payload.get("use_model")))
+                         use_model=bool(payload.get("use_model")),
+                         channel=payload.get("channel") or "unknown")
     except ValueError as e:
         raise HTTPException(400, str(e))
     except KeyError as e:

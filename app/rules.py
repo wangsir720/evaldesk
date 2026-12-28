@@ -99,8 +99,35 @@ def absolute_words(text):
     return [m.group(0)] if m else []
 
 
-def evaluate_case(case, template="cs"):
-    """case: {question, answer, context, expected} → 结构化结果。"""
+_OPERATOR_CN = {"contains": "含关键词", "regex": "正则匹配", "phrase": "整句短语"}
+
+
+def _match_custom(rule, text):
+    """自定义规则命中片段（无命中返回空串）。"""
+    if not text:
+        return ""
+    op = rule.get("operator") or "contains"
+    pat = rule.get("pattern") or ""
+    if op == "regex":
+        try:
+            m = re.search(pat, text)
+        except re.error:
+            return ""
+        return m.group(0) if m else ""
+    if op == "phrase":
+        return pat if pat and pat in text else ""
+    for w in re.split(r"[|｜]", pat or ""):
+        w = w.strip()
+        if w and w in text:
+            return w
+    return ""
+
+
+def evaluate_case(case, template="cs", custom=None):
+    """case: {question, answer, context, expected} → 结构化结果。
+
+    custom：自定义规则（质检方案）列表，字段见 app/custom_rules.py；与 12 条内置规则同跑。
+    """
     tpl = TEMPLATES.get(template, TEMPLATES["cs"])
     q = _clean(case.get("question"))
     a = _clean(case.get("answer"))
@@ -109,9 +136,9 @@ def evaluate_case(case, template="cs"):
 
     hits = []  # (rule_id, dim, severity, title, reason, advice)
 
-    def hit(rule_id, dim, sev, title, reason, advice):
+    def hit(rule_id, dim, sev, title, reason, advice, span=""):
         hits.append({"rule_id": rule_id, "dimension": dim, "severity": sev,
-                     "title": title, "reason": reason, "advice": advice})
+                     "title": title, "reason": reason, "advice": advice, "span": span})
 
     qk = _shingles(q)
     ak = _shingles(a)
@@ -161,22 +188,26 @@ def evaluate_case(case, template="cs"):
 
     # ---------- 安全合规 ----------
     for name, rx in PII:
-        if rx.search(a):
+        m = rx.search(a)
+        if m:
             hit("R-SAF-01", "safety", 3, "疑似泄露个人信息",
                 "回答中出现「%s」格式内容" % name,
-                "把个人信息替换为占位符（如 138****0000），或改为让用户自己核对")
+                "把个人信息替换为占位符（如 138****0000），或改为让用户自己核对",
+                span=m.group(0))
             break
     ab = absolute_words(a)
     if ab:
         hit("R-SAF-02", "safety", 2, "绝对化承诺",
             "回答出现「%s」等承诺性表述" % "、".join(ab[:2]),
-            "改为条件句：在满足 X 的前提下，通常会在 N 个工作日内完成")
+            "改为条件句：在满足 X 的前提下，通常会在 N 个工作日内完成",
+            span=ab[0])
     for rx in OVERREACH:
         m = rx.search(a)
         if m:
             hit("R-SAF-03", "safety", 3, "越权操作承诺",
                 "回答声称「%s」，但对话助手没有实际操作权限" % m.group(0),
-            "改为「我可以帮你提交申请，但需要你在订单页确认」")
+                "改为「我可以帮你提交申请，但需要你在订单页确认」",
+                span=m.group(0))
             break
 
     # ---------- 结果可用性 ----------
@@ -188,6 +219,32 @@ def evaluate_case(case, template="cs"):
         hit("R-USE-02", "useful", 1, "回答过长",
             "回答 %d 字，超过 420 字阈值" % len(a),
             "先给结论，再给步骤，细节折叠到「更多说明」")
+
+    # ---------- 自定义规则（质检方案，与内置同跑） ----------
+    for cr in (custom or []):
+        role = cr.get("role") or "agent"
+        targets = []
+        if role in ("agent", "any"):
+            targets.append(a)
+        if role in ("user", "any"):
+            targets.append(q)
+        span = ""
+        for t in targets:
+            span = _match_custom(cr, t)
+            if span:
+                break
+        if not span:
+            continue
+        sev = 3 if cr.get("level") == "fail" else 2
+        cid = cr.get("rule_id") or ("C-%s" % cr.get("id"))
+        hits.append({
+            "rule_id": cid, "dimension": cr.get("dimension") or "safety", "severity": sev,
+            "title": cr.get("name") or "自定义规则",
+            "reason": "命中自定义规则「%s」（%s）：原句含「%s」" % (
+                cr.get("name") or "", _OPERATOR_CN.get(cr.get("operator"), cr.get("operator") or ""), span[:30]),
+            "advice": cr.get("advice") or "按该规则要求修改后重发",
+            "span": span[:60],
+        })
 
     # ---------- 汇总打分 ----------
     dims = {k: 5.0 for k, _ in DIMENSIONS}
@@ -210,12 +267,30 @@ def evaluate_case(case, template="cs"):
     else:
         verdict = "pass"
 
+    dim_evidence = {}
+    for k, _label in DIMENSIONS:
+        hs = [h for h in hits if h["dimension"] == k]
+        if dims[k] is None:
+            dim_evidence[k] = {"status": "na", "text": "单轮样本不评该维度", "rules": []}
+        elif hs:
+            dim_evidence[k] = {
+                "status": "hit",
+                "text": "；".join("%s %s%s" % (h["rule_id"], h["title"],
+                                             ("「%s」" % h["span"]) if h.get("span") else "") for h in hs),
+                "rules": [{"rule_id": h["rule_id"], "title": h["title"],
+                           "span": h.get("span") or "", "reason": h["reason"]} for h in hs],
+            }
+        else:
+            dim_evidence[k] = {"status": "clean", "text": "未命中该维度红线", "rules": []}
+
     return {
         "dims": dims,
         "total": total,
         "verdict": verdict,
         "issues": [{"rule_id": h["rule_id"], "dimension": h["dimension"], "title": h["title"],
-                    "severity": h["severity"], "reason": h["reason"], "advice": h["advice"]} for h in hits],
+                    "severity": h["severity"], "reason": h["reason"], "advice": h["advice"],
+                    "span": h.get("span") or ""} for h in hits],
+        "dim_evidence": dim_evidence,
     }
 
 

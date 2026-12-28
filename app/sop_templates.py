@@ -157,7 +157,7 @@ def get(key):
     for s in SCENARIOS:
         if s["key"] == key:
             return s
-    return SCENARIOS[0]
+    return None
 
 
 def list_scenarios():
@@ -165,9 +165,13 @@ def list_scenarios():
 
 
 def match(text):
-    """按关键词命中给场景打分（长词权重更高），未命中回落第一个场景。"""
+    """按关键词命中给场景打分（长词权重更高）；一个都没命中返回 None。
+
+    v0.5.1 前这里会回落 SCENARIOS[0]，导致「你在干嘛你」也被判成「衣服买错」；
+    现在不回落，由调用方决定「不出场景包」。
+    """
     text = text or ""
-    best, best_score = SCENARIOS[0], 0
+    best, best_score = None, 0
     for s in SCENARIOS:
         score = sum(len(k) for k in s["keywords"] if k and k in text)
         if score > best_score:

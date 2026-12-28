@@ -10,7 +10,7 @@
 import re
 import time
 
-from . import db, dialogues, judge, rules
+from . import custom_rules, db, dialogues, judge, rules
 
 VERDICT_CN = {"pass": "放行", "review": "待复核", "fail": "拦截"}
 ACTIONS = ("blocked", "review", "passed", "adopted", "sent", "handoff", "false_positive")
@@ -77,7 +77,8 @@ def _span(draft, rule_id):
 
 def _rule(question, draft, context, expected, template):
     return rules.evaluate_case({"question": question, "answer": draft,
-                                "context": context, "expected": expected}, template)
+                                "context": context, "expected": expected}, template,
+                               custom=custom_rules.enabled_for(template))
 
 
 def rewrite_draft(draft, issues):
@@ -85,7 +86,7 @@ def rewrite_draft(draft, issues):
     ids = {i["rule_id"] for i in issues}
     if not ids:
         return None, "已放行，无需改写"
-    hard = [x for x in _HARD if x in ids]
+    hard = [x for x in _HARD if x in ids] + sorted(x for x in ids if x.startswith("C-"))
     t = draft
     if "R-SAF-01" in ids:
         t = _mask_pii(t)
@@ -120,23 +121,46 @@ def from_transcript(text):
     return last["answer"], last["question"], context
 
 
+CHANNELS = ("human", "ai", "unknown")
+CHANNEL_CN = {"human": "人工草稿", "ai": "AI 草稿", "unknown": "未标渠道"}
+
+
 def evaluate_draft(draft, question="", context="", template="cs", expected="",
                    suggest="", use_model=False, settings=None, save=True,
-                   source="ui", session_id=""):
+                   source="ui", session_id="", channel="unknown"):
     draft = (draft or "").strip()
     if not draft:
         raise ValueError("草稿不能为空")
     if len(draft) > 4000:
         raise ValueError("草稿过长（上限 4000 字）")
     template = template if template in rules.TEMPLATES else "cs"
+    channel = channel if channel in CHANNELS else "unknown"
     t0 = time.perf_counter()
 
     r = _rule(question, draft, context, expected, template)
     hits = [{
         "rule_id": it["rule_id"], "title": it["title"], "severity": it["severity"],
-        "dimension": it["dimension"], "span": _span(draft, it["rule_id"]),
+        "dimension": it["dimension"],
+        "span": it.get("span") or _span(draft, it["rule_id"]),
         "why": it["reason"], "fix": it["advice"],
     } for it in r["issues"]]
+    # 五维依据：用已补齐原文片段（span）的命中重建，保证每维都能回指原文与规则依据
+    dim_evidence = {}
+    for dim, _label in rules.DIMENSIONS:
+        if r["dims"].get(dim) is None:
+            dim_evidence[dim] = {"status": "na", "text": "单轮样本不评该维度", "rules": []}
+            continue
+        hs = [h for h in hits if h["dimension"] == dim]
+        if hs:
+            dim_evidence[dim] = {
+                "status": "hit",
+                "text": "；".join("%s %s%s" % (h["rule_id"], h["title"],
+                                             ("「%s」" % h["span"]) if h["span"] else "") for h in hs),
+                "rules": [{"rule_id": h["rule_id"], "title": h["title"], "span": h["span"],
+                           "reason": h["why"], "advice": h["fix"]} for h in hs],
+            }
+        else:
+            dim_evidence[dim] = {"status": "clean", "text": "未命中该维度红线", "rules": []}
 
     rewrite, rw_source, rw_note, rw_score, rw_verdict = None, "", "", None, None
     if suggest and suggest.strip() and suggest.strip() != draft:
@@ -186,10 +210,10 @@ def evaluate_draft(draft, question="", context="", template="cs", expected="",
             cur = c.execute(
                 "INSERT INTO guards(session_id, template, question, context, draft, verdict, score, hits, rewrite,"
                 " rewrite_source, rewrite_score, rewrite_verdict, rewrite_note, engine, degraded, degrade_reason,"
-                " latency_ms, action, source, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " latency_ms, action, source, channel, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (session_id, template, question, context, draft, verdict, r["total"], db.dumps(hits), rewrite,
                  rw_source, rw_score, rw_verdict, rw_note, engine, 1 if degraded else 0, degrade_reason,
-                 latency_ms, action, source, db.now()))
+                 latency_ms, action, source, channel, db.now()))
             return cur.lastrowid
         gid = db.write(_w)
 
@@ -200,23 +224,101 @@ def evaluate_draft(draft, question="", context="", template="cs", expected="",
         "rewrite_score": rw_score, "rewrite_verdict": rw_verdict, "rewrite_note": rw_note,
         "engine": engine, "degraded": degraded, "degrade_reason": degrade_reason,
         "latency_ms": latency_ms, "action": action, "model": model, "dims": r["dims"],
+        "dim_evidence": dim_evidence,
         "template": template, "template_label": rules.TEMPLATES[template]["label"],
+        "channel": channel, "channel_label": CHANNEL_CN.get(channel, channel),
         "draft": draft, "question": question, "context": context,
     }
 
 
-def list_guards(limit=10):
+def list_guards(limit=10, channel=""):
     try:
         n = max(1, min(int(limit or 10), 50))
     except Exception:
         n = 10
+    channel = channel if channel in CHANNELS else ""
     with db.conn() as c:
-        rows = [dict(x) for x in c.execute("SELECT * FROM guards ORDER BY id DESC LIMIT ?", (n,))]
+        if channel:
+            rows = [dict(x) for x in c.execute(
+                "SELECT * FROM guards WHERE channel=? ORDER BY id DESC LIMIT ?", (channel, n))]
+        else:
+            rows = [dict(x) for x in c.execute("SELECT * FROM guards ORDER BY id DESC LIMIT ?", (n,))]
     for x in rows:
         x["hits"] = db.loads(x["hits"], [])
         x["action_cn"] = ACTION_CN.get(x["action"], x["action"])
         x["label"] = VERDICT_CN.get(x["verdict"], x["verdict"])
+        x["channel_cn"] = CHANNEL_CN.get(x.get("channel") or "unknown", x.get("channel"))
     return rows
+
+
+def stats(days=0, channel="", template=""):
+    """汇总报表：拦截率 / 待复核率 / Top 命中规则 / 按模板 / 按渠道（SQL 聚合 guards，不加表）。"""
+    where, args = [], []
+    channel = channel if channel in CHANNELS else ""
+    if channel:
+        where.append("channel=?")
+        args.append(channel)
+    if template and template in rules.TEMPLATES:
+        where.append("template=?")
+        args.append(template)
+    try:
+        days = int(days or 0)
+    except Exception:
+        days = 0
+    if days > 0:
+        cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - days * 86400))
+        where.append("created_at>=?")
+        args.append(cutoff)
+    sql = "SELECT verdict, template, channel, hits FROM guards"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    with db.conn() as c:
+        rows = [dict(x) for x in c.execute(sql, args)]
+
+    total = len(rows)
+    vc = {"pass": 0, "review": 0, "fail": 0}
+    tpl = {}
+    ch = {}
+    rules_map = {}
+
+    def _pct(n):
+        return round(n * 100.0 / total, 1) if total else 0.0
+
+    for x in rows:
+        v = x.get("verdict") or ""
+        if v in vc:
+            vc[v] += 1
+        tk = x.get("template") or "cs"
+        t = tpl.setdefault(tk, {"template": tk, "label": rules.TEMPLATES.get(tk, {}).get("label", tk),
+                                "total": 0, "pass": 0, "review": 0, "fail": 0})
+        t["total"] += 1
+        if v in vc:
+            t[v] += 1
+        ck = x.get("channel") or "unknown"
+        if ck not in CHANNELS:
+            ck = "unknown"
+        cc = ch.setdefault(ck, {"channel": ck, "label": CHANNEL_CN.get(ck, ck),
+                                "total": 0, "pass": 0, "review": 0, "fail": 0})
+        cc["total"] += 1
+        if v in vc:
+            cc[v] += 1
+        for h in db.loads(x.get("hits"), []) or []:
+            rid = h.get("rule_id") or "?"
+            rm = rules_map.setdefault(rid, {"rule_id": rid, "title": h.get("title") or "",
+                                            "severity": h.get("severity") or 0, "count": 0})
+            rm["count"] += 1
+
+    by_rule = sorted(rules_map.values(), key=lambda r: (-r["count"], r["rule_id"]))
+    for col in list(tpl.values()) + list(ch.values()):
+        col["pass_rate"] = round(col["pass"] * 100.0 / col["total"], 1) if col["total"] else 0.0
+    return {
+        "total": total, "pass": vc["pass"], "review": vc["review"], "fail": vc["fail"],
+        "pass_rate": _pct(vc["pass"]), "review_rate": _pct(vc["review"]), "block_rate": _pct(vc["fail"]),
+        "top_rules": by_rule[:5], "by_rule": by_rule,
+        "by_template": sorted(tpl.values(), key=lambda x: -x["total"]),
+        "by_channel": sorted(ch.values(), key=lambda x: -x["total"]),
+        "days": days, "channel": channel or "all", "template": template or "all",
+    }
 
 
 def update_action(gid, action):

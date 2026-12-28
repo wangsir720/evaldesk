@@ -29,7 +29,7 @@ class GuardTest(unittest.TestCase):
     def test_01_health_has_version(self):
         r = client.get("/api/health").json()
         self.assertTrue(r["ok"])
-        self.assertEqual(r["version"], "0.4.0")
+        self.assertEqual(r["version"], "0.5.1")
 
     def test_02_block_hits_span_and_rewrite(self):
         r = client.post("/api/guard/draft", json={"question": "退款什么时候到账？", "draft": DRAFT_BAD}).json()

@@ -13,6 +13,16 @@ DIM_CN = {"intent": "准确性", "context": "上下文", "refusal": "拒答得�
 _VOCAB = ["衣服", "订单", "退款", "退货", "换货", "物流", "快递", "发票", "密码", "账号",
           "设备", "保修", "维修", "运费", "时效", "到账", "申请", "入口", "签收", "工单"]
 
+# 没命中任何场景模板时：只给判定，不出场景方案（不再回落「衣服买错」）
+_GENERIC_CHECKS = ["是否说明处理入口与路径", "是否说明时限与口径",
+                   "是否避免越权承诺", "是否给出下一步动作"]
+_EMPTY_SC = {
+    "key": "", "label": "未识别场景", "title": "未识别场景 · 只给判定",
+    "keywords": [], "checks": _GENERIC_CHECKS, "steps": [],
+    "boundary": "未命中 6 个场景模板：只出判定与命中规则，不出场景方案；补一句客户诉求即可识别场景。",
+    "qa": [], "alts": [], "tags": ["未识别场景"],
+}
+
 
 def _keywords(text, sc, n=5):
     text = text or ""
@@ -36,7 +46,7 @@ def _keywords(text, sc, n=5):
 
 
 def build_pack(question="", draft="", context="", template="cs", expected="",
-               suggest="", use_model=False):
+               suggest="", use_model=False, channel="unknown"):
     """返回 {scenario, title, keywords, key_info, solution, qa, tags, service_check, guard, pack_ms}。"""
     t0 = time.perf_counter()
     question = (question or "").strip()
@@ -46,8 +56,8 @@ def build_pack(question="", draft="", context="", template="cs", expected="",
         rec = guard.evaluate_draft(
             draft, question=question, context=context or "", template=template,
             expected=expected or "", suggest=suggest or "", use_model=use_model,
-            save=True, source="chat")
-    sc = sop_templates.match((question + " " + draft).strip())
+            save=True, source="chat", channel=channel)
+    sc = sop_templates.match((question + " " + draft).strip()) or _EMPTY_SC
 
     key_info = []
     if rec:
@@ -60,20 +70,21 @@ def build_pack(question="", draft="", context="", template="cs", expected="",
                 "rule_id": h["rule_id"], "severity": h["severity"], "hit": True,
                 "evidence": h.get("span") or "", "advice": h.get("fix") or "",
             })
+        evs = rec.get("dim_evidence") or {}
         for dim, v in (rec.get("dims") or {}).items():
             if dim in hit_dims:
                 continue
+            ev_text = (evs.get(dim) or {}).get("text") or ("单轮样本不评该维度" if v is None else "未命中该维度红线")
             key_info.append({
                 "text": DIM_CN.get(dim, dim), "dim": dim, "dim_cn": DIM_CN.get(dim, dim),
-                "hit": True, "severity": 0,
-                "evidence": ("单轮样本不评该维度" if v is None else "未命中该维度红线"), "advice": "",
+                "hit": True, "severity": 0, "evidence": ev_text, "advice": "",
             })
     else:
         for c in sc["checks"]:
             key_info.append({"text": c, "hit": False, "evidence": "待发草稿后检查", "advice": ""})
 
     qa = []
-    if question:
+    if question and sc["qa"]:
         a = (rec.get("rewrite") if rec and rec.get("rewrite") else sc["qa"][0]["a"])
         qa.append({"q": question[:28], "a": a})
     for item in sc["qa"]:
@@ -105,6 +116,8 @@ def build_pack(question="", draft="", context="", template="cs", expected="",
         "qa": qa, "tags": tags,
         "service_check": ({"verdict": rec["verdict"], "score": rec["score"],
                            "dims": rec.get("dims") or {}} if rec else None),
+        "dim_evidence": ((rec.get("dim_evidence") or {}) if rec else {}),
+        "dims": ((rec.get("dims") or {}) if rec else {}),
         "guard": rec, "pack_ms": pack_ms,
     }
 
